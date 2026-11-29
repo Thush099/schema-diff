@@ -1,0 +1,129 @@
+"""Tests for schema-diff core logic."""
+import pytest
+from schema_diff import diff_schemas
+
+
+class TestTypeChanges:
+    def test_root_type_changed_breaking(self):
+        old = {"type": "object", "properties": {}}
+        new = {"type": "array"}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.kind == "type_changed" and c.path == "(root)" for c in r.breaking)
+
+    def test_field_type_changed_breaking(self):
+        old = {"type": "object", "properties": {"age": {"type": "integer"}}}
+        new = {"type": "object", "properties": {"age": {"type": "string"}}}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "age" and c.kind == "type_changed" for c in r.breaking)
+
+
+class TestFieldAdded:
+    def test_optional_field_added_non_breaking(self):
+        old = {"type": "object", "properties": {"name": {"type": "string"}}}
+        new = {"type": "object", "properties": {"name": {"type": "string"}, "email": {"type": "string"}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "email" and c.severity == "non-breaking" for c in r.changes)
+
+    def test_required_field_added_breaking(self):
+        old = {"type": "object", "properties": {"name": {"type": "string"}}}
+        new = {"type": "object", "properties": {"name": {"type": "string"}, "email": {"type": "string"}}, "required": ["email"]}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "email" and c.kind == "required_added" for c in r.breaking)
+
+
+class TestFieldRemoved:
+    def test_field_removed_breaking(self):
+        old = {"type": "object", "properties": {"name": {"type": "string"}, "old_field": {"type": "integer"}}}
+        new = {"type": "object", "properties": {"name": {"type": "string"}}}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "old_field" and c.kind == "removed" for c in r.breaking)
+
+
+class TestRequiredChanges:
+    def test_required_added_breaking(self):
+        old = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a"]}
+        new = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a", "b"]}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "b" and c.kind == "required_added" for c in r.breaking)
+
+    def test_required_removed_non_breaking(self):
+        old = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a", "b"]}
+        new = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a"]}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "b" and c.kind == "required_removed" for c in r.non_breaking)
+
+
+class TestConstraintChanges:
+    def test_narrowing_constraint_breaking(self):
+        old = {"type": "object", "properties": {"name": {"type": "string", "maxLength": 100}}}
+        new = {"type": "object", "properties": {"name": {"type": "string", "maxLength": 50}}}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+
+    def test_widening_constraint_warning(self):
+        old = {"type": "object", "properties": {"name": {"type": "string", "maxLength": 50}}}
+        new = {"type": "object", "properties": {"name": {"type": "string", "maxLength": 100}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+
+    def test_min_added_breaking(self):
+        old = {"type": "object", "properties": {"age": {"type": "integer"}}}
+        new = {"type": "object", "properties": {"age": {"type": "integer", "minimum": 0}}}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+
+
+class TestEnumChanges:
+    def test_enum_value_removed_breaking(self):
+        old = {"type": "object", "properties": {"status": {"type": "string", "enum": ["active", "inactive", "banned"]}}}
+        new = {"type": "object", "properties": {"status": {"type": "string", "enum": ["active", "inactive"]}}}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "status.enum" and c.severity == "breaking" for c in r.changes)
+
+    def test_enum_value_added_non_breaking(self):
+        old = {"type": "object", "properties": {"status": {"type": "string", "enum": ["active", "inactive"]}}}
+        new = {"type": "object", "properties": {"status": {"type": "string", "enum": ["active", "inactive", "pending"]}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "status.enum" and c.severity == "non-breaking" for c in r.changes)
+
+
+class TestNestedObjects:
+    def test_nested_field_type_change(self):
+        old = {"type": "object", "properties": {"address": {"type": "object", "properties": {"zip": {"type": "integer"}}}}}
+        new = {"type": "object", "properties": {"address": {"type": "object", "properties": {"zip": {"type": "string"}}}}}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any("zip" in c.path for c in r.breaking)
+
+    def test_nested_optional_field_added(self):
+        old = {"type": "object", "properties": {"address": {"type": "object", "properties": {"street": {"type": "string"}}}}}
+        new = {"type": "object", "properties": {"address": {"type": "object", "properties": {"street": {"type": "string"}, "country": {"type": "string"}}}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any("country" in c.path for c in r.non_breaking)
+
+
+class TestIdentical:
+    def test_identical_schemas_no_changes(self):
+        schema = {"type": "object", "properties": {"a": {"type": "string"}}}
+        r = diff_schemas(schema, schema)
+        assert len(r.changes) == 0
+        assert r.summary() == "0 breaking, 0 non-breaking, 0 warning(s)"
+
+
+class TestDiffResult:
+    def test_has_breaking(self):
+        from schema_diff import DiffResult, FieldChange
+        r = DiffResult()
+        assert not r.has_breaking
+        r.changes.append(FieldChange("x", "removed", "breaking", message="test"))
+        assert r.has_breaking

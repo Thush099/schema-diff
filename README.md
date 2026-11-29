@@ -1,0 +1,97 @@
+# schema-diff
+
+Compare two JSON Schemas and report **breaking vs non-breaking changes** — for API versioning, Pydantic model evolution, and backward compatibility checking.
+
+When you evolve a model or API schema, you need to know: *will this break existing consumers?* `schema-diff` answers that in CI.
+
+## What it detects
+
+| Category | Change | Severity |
+|---|---|---|
+| Field removed | Field deleted from schema | **Breaking** |
+| Type changed | e.g. `integer` → `string` | **Breaking** |
+| Required added | Field newly required | **Breaking** |
+| Enum value removed | Enum member deleted | **Breaking** |
+| Constraint narrowed | e.g. `maxLength` 100 → 50 | **Breaking** |
+| Optional field added | New non-required field | Non-breaking |
+| Required removed | Field no longer required | Non-breaking |
+| Enum value added | New enum member | Non-breaking |
+| Constraint widened | e.g. `maxLength` 50 → 100 | Warning |
+| Nested object fields | Recursively compared | — |
+
+## Install
+
+```bash
+pip install schema-diff
+```
+
+## Usage
+
+```bash
+schema-diff old_schema.json new_schema.json
+```
+
+JSON output for CI:
+
+```bash
+schema-diff old_schema.json new_schema.json --json
+```
+
+Fail CI on breaking changes:
+
+```bash
+schema-diff old_schema.json new_schema.json --fail-on-breaking
+```
+
+### Example output
+
+```
+schema-diff: 1 breaking, 2 non-breaking, 0 warning(s)
+  [BREAKING] email: Type of `email` changed from `integer` to `string` — breaks existing payloads.
+  [OK] phone: Optional field `phone` added — safe.
+  [OK] nickname: Field `nickname` is no longer required — safe.
+```
+
+### CI integration
+
+```yaml
+# .github/workflows/schema-check.yml
+- name: Check schema compatibility
+  run: |
+    pip install schema-diff
+    schema-diff old_schema.json new_schema.json --fail-on-breaking
+```
+
+### Python API
+
+```python
+from schema_diff import diff_schemas
+
+old = {"type": "object", "properties": {"id": {"type": "integer"}}}
+new = {"type": "object", "properties": {"id": {"type": "string"}}}
+
+result = diff_schemas(old, new)
+print(result.summary())  # "1 breaking, 0 non-breaking, 0 warning(s)"
+print(result.has_breaking)  # True
+for change in result.breaking:
+    print(change.message)
+```
+
+## Works with
+
+- **Pydantic** — export `model_json_schema()` and diff versions
+- **FastAPI** — diff OpenAPI schemas between releases
+- **JSON Schema** — any JSON Schema draft
+- **OpenAPI** — extract component schemas and diff
+
+## Development
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+pytest -q
+```
+
+## License
+
+MIT
