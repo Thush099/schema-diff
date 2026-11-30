@@ -57,6 +57,13 @@ def _resolve_ref(schema: dict, root: dict) -> dict:
     return node if isinstance(node, dict) else schema
 
 
+def _maybe_resolve(schema: dict, root: dict) -> dict:
+    """Resolve a property's $ref so referenced definitions are actually diffed."""
+    if isinstance(schema, dict) and "$ref" in schema:
+        return _resolve_ref(schema, root)
+    return schema
+
+
 def _type_name(schema: dict) -> str:
     t = schema.get("type", "unknown")
     if isinstance(t, list):
@@ -104,9 +111,14 @@ def _diff_object_props(
                 ),
             ))
         else:
-            # Both exist — compare types and nested props
-            old_t = _type_name(old_props[key])
-            new_t = _type_name(new_props[key])
+            # Both exist — resolve $refs (Pydantic/OpenAPI style) so referenced
+            # definitions are compared instead of silently skipped.
+            old_inner = _maybe_resolve(old_props[key], root_old)
+            new_inner = _maybe_resolve(new_props[key], root_new)
+
+            # Compare types and nested props
+            old_t = _type_name(old_inner)
+            new_t = _type_name(new_inner)
             if old_t != new_t:
                 changes.append(FieldChange(
                     path=path, kind="type_changed", severity="breaking",
@@ -115,8 +127,6 @@ def _diff_object_props(
                 ))
 
             # Recurse into nested objects
-            old_inner = old_props[key]
-            new_inner = new_props[key]
             if old_inner.get("type") == "object" or new_inner.get("type") == "object":
                 _diff_object_props(old_inner, new_inner, path, root_old, root_new, changes)
 
@@ -145,26 +155,28 @@ def _diff_constraints(
     prefix: str,
     changes: list[FieldChange],
 ) -> None:
-    """Compare validation constraints like maxLength, minimum, pattern, enum."""
+    """Compare validation constraints like maxLength, minimum, enum."""
     constraint_keys = [
         "minLength", "maxLength", "minimum", "maximum",
         "exclusiveMinimum", "exclusiveMaximum", "minItems", "maxItems",
     ]
+    narrowing = {
+        "minLength": lambda o, n: n > o if o is not None and n is not None else n is not None,
+        "maxLength": lambda o, n: n < o if o is not None and n is not None else n is not None,
+        "minItems": lambda o, n: n > o if o is not None and n is not None else n is not None,
+        "maxItems": lambda o, n: n < o if o is not None and n is not None else n is not None,
+        "minimum": lambda o, n: n > o if o is not None and n is not None else n is not None,
+        "maximum": lambda o, n: n < o if o is not None and n is not None else n is not None,
+        "exclusiveMinimum": lambda o, n: n > o if o is not None and n is not None else n is not None,
+        "exclusiveMaximum": lambda o, n: n < o if o is not None and n is not None else n is not None,
+    }
     for key in constraint_keys:
         old_val = old_schema.get(key)
         new_val = new_schema.get(key)
         if old_val != new_val:
             path = f"{prefix}.{key}" if prefix else key
             # Narrowing constraints (more restrictive) = breaking; widening = safe
-            narrowing = {
-                "minLength": lambda o, n: n > o if o is not None and n is not None else n is not None,
-                "maxLength": lambda o, n: n < o if o is not None and n is not None else n is not None,
-                "minItems": lambda o, n: n > o if o is not None and n is not None else n is not None,
-                "maxItems": lambda o, n: n < o if o is not None and n is not None else n is not None,
-                "minimum": lambda o, n: n > o if o is not None and n is not None else n is not None,
-                "maximum": lambda o, n: n < o if o is not None and n is not None else n is not None,
-            }
-            is_breaking = narrowing.get(key, lambda o, n: False)(old_val, new_val)
+            is_breaking = narrowing[key](old_val, new_val)
             changes.append(FieldChange(
                 path=path, kind="changed",
                 severity="breaking" if is_breaking else "warning",

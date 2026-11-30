@@ -127,3 +127,70 @@ class TestDiffResult:
         assert not r.has_breaking
         r.changes.append(FieldChange("x", "removed", "breaking", message="test"))
         assert r.has_breaking
+
+
+class TestRefResolution:
+    """Pydantic/OpenAPI schemas reference nested models via $ref; those must be diffed."""
+
+    def _wrap(self, address_def):
+        return {
+            "type": "object",
+            "properties": {"address": {"$ref": "#/$defs/Address"}},
+            "$defs": {"Address": address_def},
+        }
+
+    def test_type_change_inside_ref_detected(self):
+        old = self._wrap({"type": "object", "properties": {"zip": {"type": "string"}}})
+        new = self._wrap({"type": "object", "properties": {"zip": {"type": "integer"}}})
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "address.zip" for c in r.breaking)
+
+    def test_field_removed_inside_ref_detected(self):
+        old = self._wrap({"type": "object", "properties": {"zip": {"type": "string"}, "city": {"type": "string"}}})
+        new = self._wrap({"type": "object", "properties": {"zip": {"type": "string"}}})
+        r = diff_schemas(old, new)
+        assert any(c.path == "address.city" and c.kind == "removed" for c in r.breaking)
+
+    def test_inline_vs_ref_same_type_not_flagged(self):
+        addr = {"type": "object", "properties": {"zip": {"type": "string"}}}
+        old = {"type": "object", "properties": {"address": addr}}
+        new = self._wrap(addr)
+        r = diff_schemas(old, new)
+        assert not any(c.kind == "type_changed" for c in r.changes)
+
+    def test_definitions_keyword_supported(self):
+        # Pydantic v1 style: pointers under "definitions" instead of "$defs".
+        old = {
+            "type": "object",
+            "properties": {"user": {"$ref": "#/definitions/User"}},
+            "definitions": {"User": {"type": "object", "properties": {"age": {"type": "integer"}}}},
+        }
+        new = {
+            "type": "object",
+            "properties": {"user": {"$ref": "#/definitions/User"}},
+            "definitions": {"User": {"type": "object", "properties": {"age": {"type": "string"}}}},
+        }
+        r = diff_schemas(old, new)
+        assert any(c.path == "user.age" for c in r.breaking)
+
+
+class TestExclusiveBounds:
+    def test_exclusive_minimum_tightening_is_breaking(self):
+        old = {"type": "object", "properties": {"n": {"type": "integer", "exclusiveMinimum": 0}}}
+        new = {"type": "object", "properties": {"n": {"type": "integer", "exclusiveMinimum": 10}}}
+        r = diff_schemas(old, new)
+        assert any(c.severity == "breaking" and "exclusiveMinimum" in c.path for c in r.changes)
+
+    def test_exclusive_maximum_tightening_is_breaking(self):
+        old = {"type": "object", "properties": {"n": {"type": "integer", "exclusiveMaximum": 100}}}
+        new = {"type": "object", "properties": {"n": {"type": "integer", "exclusiveMaximum": 50}}}
+        r = diff_schemas(old, new)
+        assert any(c.severity == "breaking" and "exclusiveMaximum" in c.path for c in r.changes)
+
+    def test_exclusive_bound_widening_is_warning(self):
+        old = {"type": "object", "properties": {"n": {"type": "integer", "exclusiveMinimum": 10}}}
+        new = {"type": "object", "properties": {"n": {"type": "integer", "exclusiveMinimum": 0}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.severity == "warning" for c in r.changes)

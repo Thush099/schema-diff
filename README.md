@@ -21,8 +21,19 @@ When you evolve a model or API schema, you need to know: *will this break existi
 
 ## Install
 
+`schema-diff` is not published on PyPI yet, so `pip install schema-diff` will not work.
+Install it from the repository instead:
+
 ```bash
-pip install schema-diff
+pip install "schema-diff @ git+https://github.com/Thush099/schema-diff.git"
+```
+
+Or work from a clone (this is also the development setup):
+
+```bash
+git clone https://github.com/Thush099/schema-diff.git
+cd schema-diff
+pip install -e ".[dev]"
 ```
 
 ## Usage
@@ -58,7 +69,7 @@ schema-diff: 1 breaking, 2 non-breaking, 0 warning(s)
 # .github/workflows/schema-check.yml
 - name: Check schema compatibility
   run: |
-    pip install schema-diff
+    pip install "schema-diff @ git+https://github.com/Thush099/schema-diff.git"
     schema-diff old_schema.json new_schema.json --fail-on-breaking
 ```
 
@@ -79,7 +90,7 @@ for change in result.breaking:
 
 ## Works with
 
-- **Pydantic** — export `model_json_schema()` and diff versions
+- **Pydantic** — export `model_json_schema()` and diff versions ($ref'd models are resolved and compared)
 - **FastAPI** — diff OpenAPI schemas between releases
 - **JSON Schema** — any JSON Schema draft
 - **OpenAPI** — extract component schemas and diff
