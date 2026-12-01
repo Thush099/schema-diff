@@ -17,7 +17,10 @@ When you evolve a model or API schema, you need to know: *will this break existi
 | Required removed | Field no longer required | Non-breaking |
 | Enum value added | New enum member | Non-breaking |
 | Constraint widened | e.g. `maxLength` 50 → 100 | Warning |
-| Nested object fields | Recursively compared | — |
+| Nested object fields | Recursively compared, `$ref`s resolved | — |
+| Array element changed | Type/required/constraint inside `items`, incl. `$ref` items | **Breaking** |
+| Union alternative removed | A branch deleted from `anyOf`/`oneOf` | **Breaking** |
+| Union alternative added | A new `anyOf`/`oneOf` branch | Non-breaking |
 
 ## Install
 

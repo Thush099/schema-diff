@@ -194,3 +194,86 @@ class TestExclusiveBounds:
         r = diff_schemas(old, new)
         assert not r.has_breaking
         assert any(c.severity == "warning" for c in r.changes)
+
+
+class TestArrayItems:
+    """Array payloads hide changes: `items` is never a property of the parent."""
+
+    def test_item_property_type_change_is_breaking(self):
+        old = {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}}}}}}
+        new = {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "integer"}}}}}}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "tags[].name" for c in r.breaking)
+
+    def test_item_ref_resolved(self):
+        def wrap(row_type):
+            return {
+                "type": "object",
+                "properties": {"rows": {"type": "array", "items": {"$ref": "#/$defs/Row"}}},
+                "$defs": {"Row": {"type": "object", "properties": {"id": {"type": row_type}}}},
+            }
+        r = diff_schemas(wrap("string"), wrap("integer"))
+        assert any(c.path == "rows[].id" and c.severity == "breaking" for c in r.changes)
+
+    def test_item_required_added_is_breaking(self):
+        old = {"type": "object", "properties": {"rows": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}}}}
+        new = {"type": "object", "properties": {"rows": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}}}
+        r = diff_schemas(old, new)
+        assert any(c.kind == "required_added" and c.severity == "breaking" for c in r.changes)
+
+    def test_item_schema_added_is_breaking(self):
+        old = {"type": "object", "properties": {"xs": {"type": "array"}}}
+        new = {"type": "object", "properties": {"xs": {"type": "array", "items": {"type": "integer"}}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "xs[]" and c.severity == "breaking" for c in r.changes)
+
+    def test_item_constraint_narrowed_is_breaking(self):
+        old = {"type": "object", "properties": {"xs": {"type": "array", "items": {"type": "string", "maxLength": 100}}}}
+        new = {"type": "object", "properties": {"xs": {"type": "array", "items": {"type": "string", "maxLength": 10}}}}
+        assert diff_schemas(old, new).has_breaking
+
+    def test_identical_arrays_have_no_changes(self):
+        schema = {"type": "object", "properties": {"xs": {"type": "array", "items": {"type": "string"}}}}
+        assert len(diff_schemas(schema, schema).changes) == 0
+
+
+class TestUnions:
+    def test_branch_removed_is_breaking(self):
+        old = {"type": "object", "properties": {"v": {"anyOf": [{"type": "string"}, {"type": "integer"}]}}}
+        new = {"type": "object", "properties": {"v": {"anyOf": [{"type": "string"}]}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "v.anyOf" and c.severity == "breaking" for c in r.changes)
+
+    def test_branch_added_is_non_breaking(self):
+        old = {"type": "object", "properties": {"v": {"oneOf": [{"type": "string"}]}}}
+        new = {"type": "object", "properties": {"v": {"oneOf": [{"type": "string"}, {"type": "integer"}]}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.severity == "non-breaking" and c.path == "v.oneOf" for c in r.changes)
+
+    def test_branch_reorder_is_not_a_change(self):
+        branches = [{"type": "string"}, {"type": "integer"}]
+        old = {"type": "object", "properties": {"v": {"anyOf": branches}}}
+        new = {"type": "object", "properties": {"v": {"anyOf": list(reversed(branches))}}}
+        assert len(diff_schemas(old, new).changes) == 0
+
+    def test_union_added_where_none_existed_is_breaking(self):
+        old = {"type": "object", "properties": {"v": {"type": "string"}}}
+        new = {"type": "object", "properties": {"v": {"anyOf": [{"type": "string"}]}}}
+        assert diff_schemas(old, new).has_breaking
+
+
+class TestRecursiveSchemas:
+    def test_self_referential_schema_terminates(self):
+        def tree(node_type):
+            return {
+                "type": "object",
+                "properties": {"child": {"$ref": "#/$defs/Node"}},
+                "$defs": {"Node": {"type": "object", "properties": {
+                    "name": {"type": node_type},
+                    "child": {"$ref": "#/$defs/Node"},
+                }}},
+            }
+        assert not diff_schemas(tree("string"), tree("string")).has_breaking
+        assert diff_schemas(tree("string"), tree("integer")).has_breaking
