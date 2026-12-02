@@ -277,3 +277,33 @@ class TestRecursiveSchemas:
             }
         assert not diff_schemas(tree("string"), tree("string")).has_breaking
         assert diff_schemas(tree("string"), tree("integer")).has_breaking
+
+
+class TestRootLevelSchemas:
+    def test_root_array_items_type_change_breaking(self):
+        old = {"type": "array", "items": {"type": "integer"}}
+        new = {"type": "array", "items": {"type": "string"}}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.kind == "type_changed" for c in r.breaking)
+
+    def test_root_array_items_no_change(self):
+        old = {"type": "array", "items": {"type": "integer"}}
+        new = {"type": "array", "items": {"type": "integer"}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert len(r.changes) == 0
+
+    def test_root_anyof_alternative_removed_breaking(self):
+        old = {"anyOf": [{"type": "string"}, {"type": "integer"}]}
+        new = {"anyOf": [{"type": "string"}]}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "anyOf" for c in r.breaking)
+
+    def test_root_oneof_alternative_removed_breaking(self):
+        old = {"oneOf": [{"type": "string"}, {"type": "integer"}]}
+        new = {"oneOf": [{"type": "string"}]}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "oneOf" for c in r.breaking)

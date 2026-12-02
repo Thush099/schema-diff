@@ -363,4 +363,11 @@ def diff_schemas(old_schema: dict, new_schema: dict) -> DiffResult:
     # Diff constraints at root level
     _diff_constraints(old_resolved, new_resolved, "", changes)
 
+    # Diff unions at root level (anyOf / oneOf)
+    _diff_unions(old_resolved, new_resolved, "", old_schema, new_schema, changes)
+
+    # Diff array items at root level
+    if old_resolved.get("items") is not None or new_resolved.get("items") is not None:
+        _diff_array_items(old_resolved, new_resolved, "", old_schema, new_schema, changes, seen)
+
     return result
