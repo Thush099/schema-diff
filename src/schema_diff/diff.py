@@ -72,6 +72,53 @@ def _type_name(schema: dict) -> str:
     return str(t)
 
 
+def _declares_type(schema: dict, name: str) -> bool:
+    """True when `schema` declares `name`, including inside a type union."""
+    t = schema.get("type")
+    return t == name or (isinstance(t, list) and name in t)
+
+
+def _is_object_schema(schema: dict) -> bool:
+    """Object schemas may omit `type` and constrain via `properties`."""
+    return _declares_type(schema, "object") or "properties" in schema
+
+
+def _is_array_schema(schema: dict) -> bool:
+    """Array schemas may omit `type` and constrain via `items`."""
+    return _declares_type(schema, "array") or "items" in schema
+
+
+def _diff_boolean_schemas(old, new, path: str, changes: list[FieldChange]) -> None:
+    """`true` accepts every value; `false` accepts none. Both are valid schemas."""
+    if old is new:
+        return
+    label = path or "root"
+    if old is True:
+        changes.append(FieldChange(
+            path=label, kind="changed", severity="breaking",
+            old="true", new="false" if new is False else "restricted schema",
+            message=f"Schema for `{label}` changed from `true` (any value) to a restriction — breaks existing payloads.",
+        ))
+    elif old is False:
+        changes.append(FieldChange(
+            path=label, kind="changed", severity="non-breaking",
+            old="false", new="true" if new is True else "schema",
+            message=f"Schema for `{label}` changed from `false` (no values) — wider input now accepted.",
+        ))
+    elif new is True:
+        changes.append(FieldChange(
+            path=label, kind="changed", severity="non-breaking",
+            new="true",
+            message=f"Schema for `{label}` changed to `true` — any value is now accepted.",
+        ))
+    elif new is False:
+        changes.append(FieldChange(
+            path=label, kind="changed", severity="breaking",
+            new="false",
+            message=f"Schema for `{label}` changed to `false` — no value can validate.",
+        ))
+
+
 def _branch_sig(branch: dict, root: dict) -> str:
     """Stable identity for a union branch, so reordering is not a diff."""
     resolved = _maybe_resolve(branch, root) if isinstance(branch, dict) else branch
@@ -93,6 +140,10 @@ def _diff_inner(
         return
     seen.add(key)
 
+    if isinstance(old_inner, bool) or isinstance(new_inner, bool):
+        _diff_boolean_schemas(old_inner, new_inner, path, changes)
+        return
+
     old_t = _type_name(old_inner)
     new_t = _type_name(new_inner)
     if old_t != new_t:
@@ -102,9 +153,9 @@ def _diff_inner(
             message=f"Type of `{path}` changed from `{old_t}` to `{new_t}` — breaks existing payloads.",
         ))
 
-    if old_inner.get("type") == "object" or new_inner.get("type") == "object":
+    if _is_object_schema(old_inner) or _is_object_schema(new_inner):
         _diff_object_props(old_inner, new_inner, path, root_old, root_new, changes, seen)
-    elif old_inner.get("type") == "array" or new_inner.get("type") == "array":
+    elif _is_array_schema(old_inner) or _is_array_schema(new_inner):
         _diff_array_items(old_inner, new_inner, path, root_old, root_new, changes, seen)
 
     _diff_constraints(old_inner, new_inner, path, changes)
@@ -318,22 +369,36 @@ def _diff_constraints(
             ))
 
     # Enum changes
+    enum_path = f"{prefix}.enum" if prefix else "enum"
     old_enum = old_schema.get("enum")
     new_enum = new_schema.get("enum")
-    if old_enum is not None and new_enum is not None:
-        old_set = set(old_enum)
-        new_set = set(new_enum)
-        removed = old_set - new_set
-        added = new_set - old_set
+    if old_enum is None and new_enum is not None:
+        changes.append(FieldChange(
+            path=enum_path, kind="changed", severity="breaking",
+            new=str(list(new_enum)),
+            message=f"Enum constraint added to `{prefix or 'root'}` — only listed values are now accepted.",
+        ))
+    elif old_enum is not None and new_enum is None:
+        changes.append(FieldChange(
+            path=enum_path, kind="changed", severity="non-breaking",
+            old=str(list(old_enum)),
+            message=f"Enum constraint removed from `{prefix or 'root'}` — any value is now accepted.",
+        ))
+    elif old_enum is not None and new_enum is not None:
+        # Enum members may be objects or arrays, so canonical JSON is the key.
+        old_by_key = {json.dumps(v, sort_keys=True, default=str): v for v in old_enum}
+        new_by_key = {json.dumps(v, sort_keys=True, default=str): v for v in new_enum}
+        removed = sorted(old_by_key.keys() - new_by_key.keys())
+        added = sorted(new_by_key.keys() - old_by_key.keys())
         if removed:
             changes.append(FieldChange(
-                path=f"{prefix}.enum", kind="changed", severity="breaking",
-                old=str(sorted(removed)), message=f"Enum values removed from `{prefix}`: {sorted(removed)} — breaks existing payloads using them.",
+                path=enum_path, kind="changed", severity="breaking",
+                old=str(removed), message=f"Enum values removed from `{prefix or 'root'}`: {removed} — breaks existing payloads using them.",
             ))
         if added:
             changes.append(FieldChange(
-                path=f"{prefix}.enum", kind="changed", severity="non-breaking",
-                new=str(sorted(added)), message=f"Enum values added to `{prefix}`: {sorted(added)} — safe.",
+                path=enum_path, kind="changed", severity="non-breaking",
+                new=str(added), message=f"Enum values added to `{prefix or 'root'}`: {added} — safe.",
             ))
 
 
@@ -342,6 +407,11 @@ def diff_schemas(old_schema: dict, new_schema: dict) -> DiffResult:
     result = DiffResult()
     changes = result.changes
     seen: set = set()
+
+    # Boolean schemas are valid at the root too.
+    if isinstance(old_schema, bool) or isinstance(new_schema, bool):
+        _diff_inner(old_schema, new_schema, "root", old_schema, new_schema, changes, seen)
+        return result
 
     # Resolve top-level refs if present
     old_resolved = _resolve_ref(old_schema, old_schema) if "$ref" in old_schema else old_schema

@@ -96,6 +96,59 @@ class TestEnumChanges:
         assert any(c.path == "status.enum" and c.severity == "non-breaking" for c in r.changes)
 
 
+class TestEnumEdgeCases:
+    def test_enum_introduced_is_breaking(self):
+        old = {"type": "object", "properties": {"status": {"type": "string"}}}
+        new = {"type": "object", "properties": {"status": {"type": "string", "enum": ["active", "inactive"]}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "status.enum" and c.severity == "breaking" for c in r.changes)
+
+    def test_enum_removed_is_non_breaking(self):
+        old = {"type": "object", "properties": {"status": {"type": "string", "enum": ["active"]}}}
+        new = {"type": "object", "properties": {"status": {"type": "string"}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "status.enum" and c.severity == "non-breaking" for c in r.changes)
+
+    def test_root_enum_uses_clean_path(self):
+        old = {"type": "string", "enum": ["a", "b"]}
+        new = {"type": "string", "enum": ["a"]}
+        r = diff_schemas(old, new)
+        assert any(c.path == "enum" and c.severity == "breaking" for c in r.changes)
+        assert not any(c.path == ".enum" for c in r.changes)
+
+    def test_object_valued_enum_members_are_supported(self):
+        old = {"type": "object", "properties": {"v": {"enum": [{"a": 1}, {"b": 2}]}}}
+        new = {"type": "object", "properties": {"v": {"enum": [{"a": 1}]}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "v.enum" and c.severity == "breaking" for c in r.changes)
+
+
+class TestBooleanSchemas:
+    """`true` and `false` are valid schemas at every position."""
+
+    def test_false_items_does_not_crash(self):
+        schema = {"type": "object", "properties": {"xs": {"type": "array", "items": False}}}
+        assert len(diff_schemas(schema, schema).changes) == 0
+
+    def test_true_item_schema_became_restrictive(self):
+        old = {"type": "object", "properties": {"xs": {"type": "array", "items": True}}}
+        new = {"type": "object", "properties": {"xs": {"type": "array", "items": {"type": "string"}}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "xs[]" and c.severity == "breaking" for c in r.changes)
+
+    def test_boolean_property_schema_change(self):
+        old = {"type": "object", "properties": {"x": True}}
+        new = {"type": "object", "properties": {"x": False}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "x" and c.severity == "breaking" for c in r.changes)
+
+    def test_root_boolean_schema(self):
+        r = diff_schemas(True, False)
+        assert r.has_breaking
+        assert any(c.path == "root" for c in r.breaking)
+
+
 class TestNestedObjects:
     def test_nested_field_type_change(self):
         old = {"type": "object", "properties": {"address": {"type": "object", "properties": {"zip": {"type": "integer"}}}}}
@@ -110,6 +163,34 @@ class TestNestedObjects:
         r = diff_schemas(old, new)
         assert not r.has_breaking
         assert any("country" in c.path for c in r.non_breaking)
+
+
+class TestImplicitAndNullableTypes:
+    """`type` may be omitted or include "null"; children still need diffing."""
+
+    def test_nested_object_without_type_is_diffed(self):
+        old = {"type": "object", "properties": {"address": {"properties": {"zip": {"type": "integer"}}}}}
+        new = {"type": "object", "properties": {"address": {"properties": {"zip": {"type": "string"}}}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "address.zip" and c.kind == "type_changed" for c in r.breaking)
+
+    def test_nullable_object_is_diffed(self):
+        old = {"type": "object", "properties": {"address": {"type": ["object", "null"], "properties": {"zip": {"type": "integer"}}}}}
+        new = {"type": "object", "properties": {"address": {"type": ["object", "null"], "properties": {"zip": {"type": "string"}}}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "address.zip" and c.kind == "type_changed" for c in r.breaking)
+
+    def test_nested_array_without_type_is_diffed(self):
+        old = {"type": "object", "properties": {"tags": {"items": {"type": "string"}}}}
+        new = {"type": "object", "properties": {"tags": {"items": {"type": "integer"}}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "tags[]" and c.kind == "type_changed" for c in r.breaking)
+
+    def test_nullable_array_is_diffed(self):
+        old = {"type": "object", "properties": {"tags": {"type": ["array", "null"], "items": {"type": "string"}}}}
+        new = {"type": "object", "properties": {"tags": {"type": ["array", "null"], "items": {"type": "integer"}}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "tags[]" and c.kind == "type_changed" for c in r.breaking)
 
 
 class TestIdentical:
