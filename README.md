@@ -10,6 +10,7 @@ When you evolve a model or API schema, you need to know: *will this break existi
 |---|---|---|
 | Field removed | Field deleted from schema | **Breaking** |
 | Type changed | e.g. `integer` → `string` | **Breaking** |
+| Type widened | nullable added, or `integer` → `number` | Non-breaking |
 | Required added | Field newly required | **Breaking** |
 | Enum value removed | Enum member deleted | **Breaking** |
 | Constraint narrowed | e.g. `maxLength` 100 → 50 | **Breaking** |

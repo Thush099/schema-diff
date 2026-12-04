@@ -19,6 +19,34 @@ class TestTypeChanges:
         assert any(c.path == "age" and c.kind == "type_changed" for c in r.breaking)
 
 
+class TestTypeWidening:
+    def test_adding_null_to_a_field_is_non_breaking(self):
+        old = {"type": "object", "properties": {"nickname": {"type": "string"}}}
+        new = {"type": "object", "properties": {"nickname": {"type": ["string", "null"]}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "nickname" and c.kind == "type_changed" for c in r.non_breaking)
+
+    def test_removing_null_from_a_field_is_breaking(self):
+        old = {"type": "object", "properties": {"nickname": {"type": ["string", "null"]}}}
+        new = {"type": "object", "properties": {"nickname": {"type": "string"}}}
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "nickname" and c.kind == "type_changed" for c in r.breaking)
+
+    def test_integer_to_number_is_non_breaking(self):
+        old = {"type": "object", "properties": {"count": {"type": "integer"}}}
+        new = {"type": "object", "properties": {"count": {"type": "number"}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "count" and c.kind == "type_changed" for c in r.non_breaking)
+
+    def test_removing_a_root_type_constraint_is_non_breaking(self):
+        r = diff_schemas({"type": "string"}, {"description": "any value"})
+        assert not r.has_breaking
+        assert any(c.path == "(root)" and c.kind == "type_changed" for c in r.non_breaking)
+
+
 class TestFieldAdded:
     def test_optional_field_added_non_breaking(self):
         old = {"type": "object", "properties": {"name": {"type": "string"}}}

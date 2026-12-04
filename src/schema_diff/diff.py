@@ -72,10 +72,40 @@ def _type_name(schema: dict) -> str:
     return str(t)
 
 
+def _declared_types(schema: dict) -> set | None:
+    """The declared type names, or None when `type` is omitted (any value)."""
+    t = schema.get("type")
+    if isinstance(t, str):
+        return {t}
+    if isinstance(t, list):
+        return {name for name in t if isinstance(name, str)}
+    return None
+
+
 def _declares_type(schema: dict, name: str) -> bool:
     """True when `schema` declares `name`, including inside a type union."""
     t = schema.get("type")
     return t == name or (isinstance(t, list) and name in t)
+
+
+def _type_change_is_widening(old_schema: dict, new_schema: dict) -> bool:
+    """True when the new type accepts every value the old type accepted.
+
+    JSON Schema has no values outside "any", so removing `type` widens. A
+    nullable type is a union, and "number" includes every "integer".
+    """
+    old_types = _declared_types(old_schema)
+    new_types = _declared_types(new_schema)
+    if old_types is None:
+        return new_types is None
+    if new_types is None:
+        return True
+    if old_types <= new_types:
+        return True
+    if "integer" in old_types and "number" in new_types:
+        # "integer" values are a subset of "number" values.
+        return (old_types - {"integer"}) | {"number"} <= new_types
+    return False
 
 
 def _is_object_schema(schema: dict) -> bool:
@@ -125,6 +155,38 @@ def _branch_sig(branch: dict, root: dict) -> str:
     return json.dumps(resolved, sort_keys=True, default=str)
 
 
+def _record_type_change(
+    old_inner: dict,
+    new_inner: dict,
+    path: str,
+    changes: list[FieldChange],
+) -> None:
+    """Record a type change, treating added nullability/number as widening."""
+    old_t = _type_name(old_inner)
+    new_t = _type_name(new_inner)
+    if old_t == new_t:
+        return
+    widening = _type_change_is_widening(old_inner, new_inner)
+    if path == "(root)":
+        message = (
+            f"Root type changed from `{old_t}` to `{new_t}` — "
+            + ("wider values now accepted." if widening else "completely incompatible.")
+        )
+    else:
+        message = (
+            f"Type of `{path}` changed from `{old_t}` to `{new_t}` — "
+            + ("wider values now accepted." if widening else "breaks existing payloads.")
+        )
+    changes.append(FieldChange(
+        path=path,
+        kind="type_changed",
+        severity="non-breaking" if widening else "breaking",
+        old=old_t,
+        new=new_t,
+        message=message,
+    ))
+
+
 def _diff_inner(
     old_inner: dict,
     new_inner: dict,
@@ -144,14 +206,7 @@ def _diff_inner(
         _diff_boolean_schemas(old_inner, new_inner, path, changes)
         return
 
-    old_t = _type_name(old_inner)
-    new_t = _type_name(new_inner)
-    if old_t != new_t:
-        changes.append(FieldChange(
-            path=path, kind="type_changed", severity="breaking",
-            old=old_t, new=new_t,
-            message=f"Type of `{path}` changed from `{old_t}` to `{new_t}` — breaks existing payloads.",
-        ))
+    _record_type_change(old_inner, new_inner, path, changes)
 
     if _is_object_schema(old_inner) or _is_object_schema(new_inner):
         _diff_object_props(old_inner, new_inner, path, root_old, root_new, changes, seen)
@@ -418,14 +473,7 @@ def diff_schemas(old_schema: dict, new_schema: dict) -> DiffResult:
     new_resolved = _resolve_ref(new_schema, new_schema) if "$ref" in new_schema else new_schema
 
     # Compare type at top level
-    old_t = _type_name(old_resolved)
-    new_t = _type_name(new_resolved)
-    if old_t != new_t:
-        changes.append(FieldChange(
-            path="(root)", kind="type_changed", severity="breaking",
-            old=old_t, new=new_t,
-            message=f"Root type changed from `{old_t}` to `{new_t}` — completely incompatible.",
-        ))
+    _record_type_change(old_resolved, new_resolved, "(root)", changes)
 
     # Diff object properties
     _diff_object_props(old_resolved, new_resolved, "", old_schema, new_schema, changes, seen)
