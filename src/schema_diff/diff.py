@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 
 
 @dataclass
@@ -43,22 +44,49 @@ class DiffResult:
         )
 
 
-def _resolve_ref(schema: dict, root: dict) -> dict:
-    """Resolve a $ref pointer within the root schema."""
-    ref = schema.get("$ref", "")
+def _pointer_get(root, ref: str):
+    """Look up a JSON Pointer fragment, decoding `~0`, `~1`, and percent escapes."""
+    if ref == "#":
+        return root
     if not ref.startswith("#/"):
-        return schema
-    parts = ref.lstrip("#/").split("/")
+        return None
     node = root
-    for part in parts:
+    for raw_part in ref[2:].split("/"):
+        part = unquote(raw_part).replace("~1", "/").replace("~0", "~")
         if isinstance(node, dict):
-            node = node.get(part, {})
+            if part not in node:
+                return None
+            node = node[part]
+        elif isinstance(node, list):
+            try:
+                index = int(part)
+            except (TypeError, ValueError):
+                return None
+            if index < 0 or index >= len(node):
+                return None
+            node = node[index]
         else:
-            return schema
-    return node if isinstance(node, dict) else schema
+            return None
+    return node
 
 
-def _maybe_resolve(schema: dict, root: dict) -> dict:
+def _resolve_ref(schema, root: dict):
+    """Resolve a chain of local `$ref`s, stopping at external or cyclic refs."""
+    current = schema
+    seen: set[str] = set()
+    while isinstance(current, dict) and "$ref" in current:
+        ref = current.get("$ref")
+        if not isinstance(ref, str) or ref in seen:
+            break
+        target = _pointer_get(root, ref)
+        if not isinstance(target, (dict, bool)):
+            break
+        seen.add(ref)
+        current = target
+    return current
+
+
+def _maybe_resolve(schema, root: dict):
     """Resolve a property's $ref so referenced definitions are actually diffed."""
     if isinstance(schema, dict) and "$ref" in schema:
         return _resolve_ref(schema, root)
@@ -153,6 +181,19 @@ def _branch_sig(branch: dict, root: dict) -> str:
     """Stable identity for a union branch, so reordering is not a diff."""
     resolved = _maybe_resolve(branch, root) if isinstance(branch, dict) else branch
     return json.dumps(resolved, sort_keys=True, default=str)
+
+
+def _union_branch_widened(old_branch, new_branch, root_old: dict, root_new: dict) -> bool:
+    """True when a branch only widens its `type` and keeps all other constraints."""
+    old_branch = _maybe_resolve(old_branch, root_old) if isinstance(old_branch, dict) else old_branch
+    new_branch = _maybe_resolve(new_branch, root_new) if isinstance(new_branch, dict) else new_branch
+    if not isinstance(old_branch, dict) or not isinstance(new_branch, dict):
+        return False
+    if _type_name(old_branch) == _type_name(new_branch):
+        return False
+    old_rest = {key: value for key, value in old_branch.items() if key != "type"}
+    new_rest = {key: value for key, value in new_branch.items() if key != "type"}
+    return old_rest == new_rest and _type_change_is_widening(old_branch, new_branch)
 
 
 def _record_type_change(
@@ -304,16 +345,33 @@ def _diff_unions(
                 message=f"`{key}` restriction removed from `{path or 'root'}` — broader input accepted.",
             ))
             continue
-        old_sigs = {_branch_sig(b, root_old) for b in old_branches}
-        new_sigs = {_branch_sig(b, root_new) for b in new_branches}
+        old_by_sig = {_branch_sig(b, root_old): b for b in old_branches}
+        new_by_sig = {_branch_sig(b, root_new): b for b in new_branches}
+        old_sigs = set(old_by_sig)
+        new_sigs = set(new_by_sig)
         if old_sigs == new_sigs:
             continue
+        unmatched_new = set(new_sigs - old_sigs)
         for sig in sorted(old_sigs - new_sigs):
-            changes.append(FieldChange(
-                path=sub_path, kind="removed", severity="breaking", old=sig,
-                message=f"`{key}` alternative removed from `{path or 'root'}` — payloads using it now fail validation.",
-            ))
-        for sig in sorted(new_sigs - old_sigs):
+            widened_sig = None
+            if key == "anyOf":
+                for candidate in sorted(unmatched_new):
+                    if _union_branch_widened(old_by_sig[sig], new_by_sig[candidate], root_old, root_new):
+                        widened_sig = candidate
+                        break
+            if widened_sig is not None:
+                unmatched_new.discard(widened_sig)
+                changes.append(FieldChange(
+                    path=sub_path, kind="changed", severity="non-breaking",
+                    old=sig, new=widened_sig,
+                    message=f"`{key}` alternative widened in `{path or 'root'}` — values from the old branch still validate.",
+                ))
+            else:
+                changes.append(FieldChange(
+                    path=sub_path, kind="removed", severity="breaking", old=sig,
+                    message=f"`{key}` alternative removed from `{path or 'root'}` — payloads using it now fail validation.",
+                ))
+        for sig in sorted(unmatched_new):
             changes.append(FieldChange(
                 path=sub_path, kind="added", severity="non-breaking", new=sig,
                 message=f"`{key}` alternative added to `{path or 'root'}`.",
@@ -457,8 +515,10 @@ def _diff_constraints(
             ))
 
 
-def diff_schemas(old_schema: dict, new_schema: dict) -> DiffResult:
-    """Compare two JSON Schema dicts and return a DiffResult."""
+def diff_schemas(old_schema: dict | bool, new_schema: dict | bool) -> DiffResult:
+    """Compare two JSON Schemas and return a DiffResult."""
+    if not isinstance(old_schema, (dict, bool)) or not isinstance(new_schema, (dict, bool)):
+        raise TypeError("JSON Schemas must be objects or booleans")
     result = DiffResult()
     changes = result.changes
     seen: set = set()
@@ -468,9 +528,12 @@ def diff_schemas(old_schema: dict, new_schema: dict) -> DiffResult:
         _diff_inner(old_schema, new_schema, "root", old_schema, new_schema, changes, seen)
         return result
 
-    # Resolve top-level refs if present
-    old_resolved = _resolve_ref(old_schema, old_schema) if "$ref" in old_schema else old_schema
-    new_resolved = _resolve_ref(new_schema, new_schema) if "$ref" in new_schema else new_schema
+    # Resolve top-level refs, including refs that point to other refs.
+    old_resolved = _maybe_resolve(old_schema, old_schema) if isinstance(old_schema, dict) else old_schema
+    new_resolved = _maybe_resolve(new_schema, new_schema) if isinstance(new_schema, dict) else new_schema
+    if isinstance(old_resolved, bool) or isinstance(new_resolved, bool):
+        _diff_boolean_schemas(old_resolved, new_resolved, "root", changes)
+        return result
 
     # Compare type at top level
     _record_type_change(old_resolved, new_resolved, "(root)", changes)

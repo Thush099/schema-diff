@@ -18,7 +18,7 @@ When you evolve a model or API schema, you need to know: *will this break existi
 | Required removed | Field no longer required | Non-breaking |
 | Enum value added | New enum member | Non-breaking |
 | Constraint widened | e.g. `maxLength` 50 → 100 | Warning |
-| Nested object fields | Recursively compared, `$ref`s resolved | — |
+| Nested object fields | Recursively compared; local `$ref`s (including chains) resolved | — |
 | Array element changed | Type/required/constraint inside `items`, incl. `$ref` items | **Breaking** |
 | Union alternative removed | A branch deleted from `anyOf`/`oneOf` | **Breaking** |
 | Union alternative added | A new `anyOf`/`oneOf` branch | Non-breaking |
@@ -76,6 +76,14 @@ schema-diff: 1 breaking, 2 non-breaking, 0 warning(s)
     pip install "schema-diff @ git+https://github.com/Thush099/schema-diff.git"
     schema-diff old_schema.json new_schema.json --fail-on-breaking
 ```
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Comparison completed; no breaking changes, or `--fail-on-breaking` was not set |
+| `1` | `--fail-on-breaking` was set and breaking changes were found |
+| `2` | Input error: missing/unreadable file, invalid UTF-8 or JSON, or a non-object schema |
 
 ### Python API
 

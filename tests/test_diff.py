@@ -283,6 +283,40 @@ class TestRefResolution:
         r = diff_schemas(old, new)
         assert any(c.path == "user.age" for c in r.breaking)
 
+    def test_chained_ref_type_change_detected(self):
+        old = {
+            "$defs": {
+                "Alias": {"$ref": "#/$defs/User"},
+                "User": {"type": "object", "properties": {"age": {"type": "integer"}}},
+            },
+            "type": "object",
+            "properties": {"user": {"$ref": "#/$defs/Alias"}},
+        }
+        new = {
+            "$defs": {
+                "Alias": {"$ref": "#/$defs/User"},
+                "User": {"type": "object", "properties": {"age": {"type": "string"}}},
+            },
+            "type": "object",
+            "properties": {"user": {"$ref": "#/$defs/Alias"}},
+        }
+        r = diff_schemas(old, new)
+        assert any(c.path == "user.age" and c.severity == "breaking" for c in r.changes)
+
+    def test_escaped_json_pointer_ref_detected(self):
+        old = {
+            "$defs": {"a/b": {"type": "object", "properties": {"age": {"type": "integer"}}}},
+            "type": "object",
+            "properties": {"user": {"$ref": "#/$defs/a~1b"}},
+        }
+        new = {
+            "$defs": {"a/b": {"type": "object", "properties": {"age": {"type": "string"}}}},
+            "type": "object",
+            "properties": {"user": {"$ref": "#/$defs/a~1b"}},
+        }
+        r = diff_schemas(old, new)
+        assert any(c.path == "user.age" and c.severity == "breaking" for c in r.changes)
+
 
 class TestExclusiveBounds:
     def test_exclusive_minimum_tightening_is_breaking(self):
@@ -372,6 +406,13 @@ class TestUnions:
         new = {"type": "object", "properties": {"v": {"anyOf": [{"type": "string"}]}}}
         assert diff_schemas(old, new).has_breaking
 
+    def test_anyof_branch_type_widened_is_non_breaking(self):
+        old = {"type": "object", "properties": {"v": {"anyOf": [{"type": "integer"}, {"type": "string"}]}}}
+        new = {"type": "object", "properties": {"v": {"anyOf": [{"type": "number"}, {"type": "string"}]}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "v.anyOf" and c.kind == "changed" and c.severity == "non-breaking" for c in r.changes)
+
 
 class TestRecursiveSchemas:
     def test_self_referential_schema_terminates(self):
@@ -416,3 +457,8 @@ class TestRootLevelSchemas:
         r = diff_schemas(old, new)
         assert r.has_breaking
         assert any(c.path == "oneOf" for c in r.breaking)
+
+class TestInvalidInput:
+    def test_non_schema_rejected(self):
+        with pytest.raises(TypeError):
+            diff_schemas([], {})

@@ -18,6 +18,14 @@ def format_text(result) -> str:
     return "\n".join(lines)
 
 
+def _load_schema(path: str):
+    with open(path, "r", encoding="utf-8-sig") as f:
+        schema = json.load(f)
+    if not isinstance(schema, (dict, bool)):
+        raise ValueError(f"{path}: top-level JSON value must be an object or boolean")
+    return schema
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="schema-diff",
@@ -30,11 +38,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        with open(args.old, "r", encoding="utf-8") as f:
-            old_schema = json.load(f)
-        with open(args.new, "r", encoding="utf-8") as f:
-            new_schema = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError) as e:
+        old_schema = _load_schema(args.old)
+        new_schema = _load_schema(args.new)
+    except (OSError, ValueError) as e:
         print(f"schema-diff: error reading schema: {e}", file=sys.stderr)
         return 2
 
