@@ -283,6 +283,26 @@ class TestRefResolution:
         r = diff_schemas(old, new)
         assert any(c.path == "user.age" for c in r.breaking)
 
+    def test_same_ref_used_by_two_fields_reports_both_paths(self):
+        def wrap(zip_type):
+            return {
+                "type": "object",
+                "properties": {
+                    "billing": {"$ref": "#/$defs/Address"},
+                    "shipping": {"$ref": "#/$defs/Address"},
+                },
+                "$defs": {
+                    "Address": {
+                        "type": "object",
+                        "properties": {"zip": {"type": zip_type}},
+                    }
+                },
+            }
+
+        r = diff_schemas(wrap("string"), wrap("integer"))
+        paths = {c.path for c in r.breaking}
+        assert {"billing.zip", "shipping.zip"} <= paths
+
     def test_chained_ref_type_change_detected(self):
         old = {
             "$defs": {

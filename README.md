@@ -23,6 +23,8 @@ When you evolve a model or API schema, you need to know: *will this break existi
 | Union alternative removed | A branch deleted from `anyOf`/`oneOf` | **Breaking** |
 | Union alternative added | A new `anyOf`/`oneOf` branch | Non-breaking |
 
+When several fields share one local `$ref`, a change to the referenced schema is reported under every affected field path, not just the first one.
+
 ## Install
 
 `schema-diff` is not published on PyPI yet, so `pip install schema-diff` will not work.

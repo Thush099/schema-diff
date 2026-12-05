@@ -237,12 +237,34 @@ def _diff_inner(
     changes: list[FieldChange],
     seen: set,
 ) -> None:
-    """Compare two already-resolved schemas that sit at the same `path`."""
+    """Compare a schema pair, guarding only the active recursion path.
+
+    `seen` is the current stack, not a set of every pair ever visited: the same
+    `$ref` can legitimately be reached through several properties and each path
+    needs its own findings. A pair already on the stack is a cycle, so stop.
+    """
     key = (id(old_inner), id(new_inner))
     if key in seen:
         return
     seen.add(key)
+    try:
+        _diff_inner_body(
+            old_inner, new_inner, path, root_old, root_new, changes, seen
+        )
+    finally:
+        seen.discard(key)
 
+
+def _diff_inner_body(
+    old_inner: dict,
+    new_inner: dict,
+    path: str,
+    root_old: dict,
+    root_new: dict,
+    changes: list[FieldChange],
+    seen: set,
+) -> None:
+    """Compare two already-resolved schemas that sit at the same `path`."""
     if isinstance(old_inner, bool) or isinstance(new_inner, bool):
         _diff_boolean_schemas(old_inner, new_inner, path, changes)
         return
