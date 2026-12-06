@@ -193,6 +193,68 @@ class TestConstChanges:
         assert not any(c.path == ".const" for c in r.changes)
 
 
+class TestAdditionalProperties:
+    def test_disallowing_extra_fields_is_breaking(self):
+        old = {"type": "object", "properties": {"name": {"type": "string"}}}
+        new = {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "additionalProperties": False,
+        }
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "additionalProperties" for c in r.breaking)
+
+    def test_allowing_extra_fields_again_is_non_breaking(self):
+        old = {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "additionalProperties": False,
+        }
+        new = {"type": "object", "properties": {"name": {"type": "string"}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "additionalProperties" and c.severity == "non-breaking" for c in r.changes)
+
+    def test_adding_extra_field_schema_is_breaking(self):
+        old = {"type": "object"}
+        new = {"type": "object", "additionalProperties": {"type": "string"}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "additionalProperties" and c.severity == "breaking" for c in r.changes)
+
+    def test_narrowing_extra_field_schema_is_breaking(self):
+        old = {"type": "object", "additionalProperties": {"type": "string"}}
+        new = {"type": "object", "additionalProperties": {"type": "integer"}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "additionalProperties" and c.kind == "type_changed" for c in r.breaking)
+
+    def test_extra_field_ref_target_change_is_breaking(self):
+        old = {
+            "$defs": {"Extra": {"type": "string"}},
+            "type": "object",
+            "additionalProperties": {"$ref": "#/$defs/Extra"},
+        }
+        new = {
+            "$defs": {"Extra": {"type": "integer"}},
+            "type": "object",
+            "additionalProperties": {"$ref": "#/$defs/Extra"},
+        }
+        r = diff_schemas(old, new)
+        assert any(c.path == "additionalProperties" and c.kind == "type_changed" for c in r.breaking)
+
+    def test_nested_extra_field_policy_uses_property_path(self):
+        old = {
+            "type": "object",
+            "properties": {"meta": {"type": "object", "additionalProperties": {"type": "string"}}},
+        }
+        new = {
+            "type": "object",
+            "properties": {"meta": {"type": "object", "additionalProperties": {"type": "integer"}}},
+        }
+        r = diff_schemas(old, new)
+        assert any(c.path == "meta.additionalProperties" for c in r.breaking)
+
+
 class TestBooleanSchemas:
     """`true` and `false` are valid schemas at every position."""
 

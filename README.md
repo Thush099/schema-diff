@@ -15,6 +15,8 @@ When you evolve a model or API schema, you need to know: *will this break existi
 | Enum value removed | Enum member deleted | **Breaking** |
 | Const changed | `const` value changed or newly added | **Breaking** |
 | Const removed | `const` restriction removed | Non-breaking |
+| Extra fields disallowed | `additionalProperties` narrowed or set to `false` | **Breaking** |
+| Extra fields allowed | `additionalProperties` widened or removed | Non-breaking |
 | Constraint narrowed | e.g. `maxLength` 100 → 50 | **Breaking** |
 | Optional field added | New non-required field | Non-breaking |
 | Required removed | Field no longer required | Non-breaking |

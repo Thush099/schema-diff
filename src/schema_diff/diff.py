@@ -276,6 +276,9 @@ def _diff_inner_body(
     elif _is_array_schema(old_inner) or _is_array_schema(new_inner):
         _diff_array_items(old_inner, new_inner, path, root_old, root_new, changes, seen)
 
+    _diff_additional_properties(
+        old_inner, new_inner, path, root_old, root_new, changes, seen
+    )
     _diff_constraints(old_inner, new_inner, path, changes)
     _diff_unions(old_inner, new_inner, path, root_old, root_new, changes)
 
@@ -336,6 +339,35 @@ def _diff_array_items(
         _maybe_resolve(old_items, root_old),
         _maybe_resolve(new_items, root_new),
         item_path, root_old, root_new, changes, seen,
+    )
+
+
+def _diff_additional_properties(
+    old_schema: dict,
+    new_schema: dict,
+    path: str,
+    root_old: dict,
+    root_new: dict,
+    changes: list[FieldChange],
+    seen: set,
+) -> None:
+    """Compare the schema applied to keys not named in `properties`."""
+    # Absent `additionalProperties` defaults to true (any extra value).
+    old_value = old_schema.get("additionalProperties", True)
+    new_value = new_schema.get("additionalProperties", True)
+    # Equal booleans mean no change. Two equal dicts may still contain a
+    # `$ref` whose target changed, so let `_diff_inner` resolve those.
+    if (
+        not isinstance(old_value, dict)
+        and not isinstance(new_value, dict)
+        and old_value == new_value
+    ):
+        return
+    sub_path = f"{path}.additionalProperties" if path else "additionalProperties"
+    _diff_inner(
+        _maybe_resolve(old_value, root_old) if isinstance(old_value, dict) else old_value,
+        _maybe_resolve(new_value, root_new) if isinstance(new_value, dict) else new_value,
+        sub_path, root_old, root_new, changes, seen,
     )
 
 
@@ -593,6 +625,9 @@ def diff_schemas(old_schema: dict | bool, new_schema: dict | bool) -> DiffResult
 
     # Diff object properties
     _diff_object_props(old_resolved, new_resolved, "", old_schema, new_schema, changes, seen)
+    _diff_additional_properties(
+        old_resolved, new_resolved, "", old_schema, new_schema, changes, seen
+    )
 
     # Diff constraints at root level
     _diff_constraints(old_resolved, new_resolved, "", changes)
