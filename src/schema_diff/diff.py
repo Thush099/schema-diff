@@ -116,14 +116,58 @@ def _declares_type(schema: dict, name: str) -> bool:
     return t == name or (isinstance(t, list) and name in t)
 
 
-def _type_change_is_widening(old_schema: dict, new_schema: dict) -> bool:
-    """True when the new type accepts every value the old type accepted.
+def _effective_types(schema, root: dict, seen: set | None = None) -> set | None:
+    """The types a schema accepts after intersecting its `allOf` branches.
 
-    JSON Schema has no values outside "any", so removing `type` widens. A
-    nullable type is a union, and "number" includes every "integer".
+    Returns None when no branch names a type (so any JSON value is allowed),
+    and an empty set when the conjunction is impossible.
     """
-    old_types = _declared_types(old_schema)
-    new_types = _declared_types(new_schema)
+    if schema is False:
+        return set()
+    if not isinstance(schema, dict):
+        return None
+    seen = set() if seen is None else seen
+    identity = id(schema)
+    if identity in seen:
+        return None
+    seen.add(identity)
+    try:
+        constraints = []
+        declared = _declared_types(schema)
+        if declared is not None:
+            constraints.append(declared)
+        branches = schema.get("allOf")
+        if isinstance(branches, list):
+            for branch in branches:
+                resolved = _maybe_resolve(branch, root) if isinstance(branch, dict) else branch
+                if resolved is False:
+                    return set()
+                if resolved is True or not isinstance(resolved, dict):
+                    continue
+                branch_types = _effective_types(resolved, root, seen)
+                if branch_types is not None:
+                    constraints.append(branch_types)
+        if not constraints:
+            return None
+        effective = set(constraints[0])
+        for constraint in constraints[1:]:
+            effective &= constraint
+        return effective
+    finally:
+        seen.discard(identity)
+
+
+def _type_label(types: set | None) -> str:
+    """Human-readable type name for a set returned by `_effective_types`."""
+    if types is None:
+        return "unknown"
+    if not types:
+        return "never"
+    return "|".join(sorted(types))
+
+
+def _types_change_is_widening(old_types: set | None, new_types: set | None) -> bool:
+    """True when every old type is accepted by the new type set."""
     if old_types is None:
         return new_types is None
     if new_types is None:
@@ -134,6 +178,17 @@ def _type_change_is_widening(old_schema: dict, new_schema: dict) -> bool:
         # "integer" values are a subset of "number" values.
         return (old_types - {"integer"}) | {"number"} <= new_types
     return False
+
+
+def _type_change_is_widening(old_schema: dict, new_schema: dict) -> bool:
+    """True when the new type accepts every value the old type accepted.
+
+    JSON Schema has no values outside "any", so removing `type` widens. A
+    nullable type is a union, and "number" includes every "integer".
+    """
+    return _types_change_is_widening(
+        _declared_types(old_schema), _declared_types(new_schema)
+    )
 
 
 def _is_object_schema(schema: dict) -> bool:
@@ -201,13 +256,21 @@ def _record_type_change(
     new_inner: dict,
     path: str,
     changes: list[FieldChange],
+    root_old: dict | None = None,
+    root_new: dict | None = None,
 ) -> None:
     """Record a type change, treating added nullability/number as widening."""
-    old_t = _type_name(old_inner)
-    new_t = _type_name(new_inner)
+    if root_old is not None and root_new is not None:
+        old_types = _effective_types(old_inner, root_old)
+        new_types = _effective_types(new_inner, root_new)
+    else:
+        old_types = _declared_types(old_inner)
+        new_types = _declared_types(new_inner)
+    old_t = _type_label(old_types)
+    new_t = _type_label(new_types)
     if old_t == new_t:
         return
-    widening = _type_change_is_widening(old_inner, new_inner)
+    widening = _types_change_is_widening(old_types, new_types)
     if path == "(root)":
         message = (
             f"Root type changed from `{old_t}` to `{new_t}` — "
@@ -269,18 +332,34 @@ def _diff_inner_body(
         _diff_boolean_schemas(old_inner, new_inner, path, changes)
         return
 
-    _record_type_change(old_inner, new_inner, path, changes)
+    _record_type_change(
+        old_inner, new_inner, path, changes, root_old=root_old, root_new=root_new
+    )
 
-    if _is_object_schema(old_inner) or _is_object_schema(new_inner):
+    old_props_in_allof = _all_of_wrapper_without(old_inner, "properties", root_old)
+    new_props_in_allof = _all_of_wrapper_without(new_inner, "properties", root_new)
+    if (
+        (_is_object_schema(old_inner) or _is_object_schema(new_inner))
+        and not (old_props_in_allof or new_props_in_allof)
+    ):
         _diff_object_props(old_inner, new_inner, path, root_old, root_new, changes, seen)
-    elif _is_array_schema(old_inner) or _is_array_schema(new_inner):
+    elif (
+        (_is_array_schema(old_inner) or _is_array_schema(new_inner))
+        and not _all_of_removed(old_inner, new_inner, root_old, root_new)
+    ):
         _diff_array_items(old_inner, new_inner, path, root_old, root_new, changes, seen)
 
-    _diff_additional_properties(
-        old_inner, new_inner, path, root_old, root_new, changes, seen
-    )
-    _diff_constraints(old_inner, new_inner, path, changes)
-    _diff_unions(old_inner, new_inner, path, root_old, root_new, changes)
+    if not (
+        _all_of_wrapper_without(old_inner, "additionalProperties", root_old)
+        or _all_of_wrapper_without(new_inner, "additionalProperties", root_new)
+    ):
+        _diff_additional_properties(
+            old_inner, new_inner, path, root_old, root_new, changes, seen
+        )
+    _diff_all_of(old_inner, new_inner, path, root_old, root_new, changes, seen)
+    if not _all_of_removed(old_inner, new_inner, root_old, root_new):
+        _diff_constraints(old_inner, new_inner, path, changes)
+        _diff_unions(old_inner, new_inner, path, root_old, root_new, changes)
 
 
 def _diff_array_items(
@@ -369,6 +448,126 @@ def _diff_additional_properties(
         _maybe_resolve(new_value, root_new) if isinstance(new_value, dict) else new_value,
         sub_path, root_old, root_new, changes, seen,
     )
+
+
+_ANNOTATION_ONLY_KEYS = frozenset({
+    "$anchor", "$comment", "$defs", "$dynamicAnchor", "$id", "$schema",
+    "default", "definitions", "deprecated", "description", "example",
+    "examples", "readOnly", "title", "writeOnly",
+})
+
+
+def _is_unconstrained_schema(schema, root: dict) -> bool:
+    """True for `true` or annotation-only branches, which validate nothing."""
+    resolved = _maybe_resolve(schema, root) if isinstance(schema, dict) else schema
+    if resolved is True:
+        return True
+    if not isinstance(resolved, dict):
+        return False
+    return not (set(resolved) - _ANNOTATION_ONLY_KEYS)
+
+
+def _all_of_wrapper_without(schema: dict, key: str, root: dict) -> bool:
+    """True when `allOf` carries the shape but the wrapper has no direct `key`."""
+    return key not in schema and bool(_all_of_entries(schema, root))
+
+
+def _all_of_removed(old_schema: dict, new_schema: dict, root_old: dict, root_new: dict) -> bool:
+    """True when a non-trivial allOf conjunction disappeared entirely."""
+    return bool(_all_of_entries(old_schema, root_old)) and not _all_of_entries(
+        new_schema, root_new
+    )
+
+
+def _all_of_entries(schema: dict, root: dict) -> list[tuple[int, object]]:
+    """Return non-trivial `allOf` branches with their original indexes."""
+    branches = schema.get("allOf")
+    if not isinstance(branches, list):
+        return []
+    return [
+        (index, branch)
+        for index, branch in enumerate(branches)
+        if not _is_unconstrained_schema(branch, root)
+    ]
+
+
+def _diff_all_of(
+    old_schema: dict,
+    new_schema: dict,
+    path: str,
+    root_old: dict,
+    root_new: dict,
+    changes: list[FieldChange],
+    seen: set,
+) -> None:
+    """Compare `allOf` conjunctions, matching unchanged branches first.
+
+    `allOf` adds constraints, so adding a branch is breaking and removing one
+    is non-breaking. Matching exact branches first keeps a harmless reorder
+    from looking like every branch changed.
+    """
+    old_entries = _all_of_entries(old_schema, root_old)
+    new_entries = _all_of_entries(new_schema, root_new)
+    if not old_entries and not new_entries:
+        return
+
+    base = f"{path}.allOf" if path else "allOf"
+    # A plain schema rewritten as allOf can be semantically unchanged. Compare
+    # each new branch against the old whole schema instead of assuming every
+    # branch is new; this avoids false "breaking" reports for refactors and
+    # still catches branches that add required fields or tighten constraints.
+    if not old_entries:
+        for new_index, new_branch in new_entries:
+            _diff_inner(
+                old_schema,
+                _maybe_resolve(new_branch, root_new) if isinstance(new_branch, dict) else new_branch,
+                f"{base}[{new_index}]", root_old, root_new, changes, seen,
+            )
+        return
+    if not new_entries:
+        # Removing a conjunction widens the schema. Do not compare individual
+        # fragments with the replacement: a fragment may be narrower than the
+        # old conjunction as a whole (for example `minLength` without a type).
+        changes.append(FieldChange(
+            path=base, kind="changed", severity="warning",
+            message=f"`allOf` composition removed from `{path or 'root'}` — review the replacement schema for equivalent constraints.",
+        ))
+        return
+
+    old_sigs = [_branch_sig(branch, root_old) for _, branch in old_entries]
+    new_sigs = [_branch_sig(branch, root_new) for _, branch in new_entries]
+    matched_old: set[int] = set()
+    matched_new: set[int] = set()
+    for i, sig in enumerate(old_sigs):
+        for j, new_sig in enumerate(new_sigs):
+            if j not in matched_new and sig == new_sig:
+                matched_old.add(i)
+                matched_new.add(j)
+                break
+
+    old_unmatched = [i for i in range(len(old_entries)) if i not in matched_old]
+    new_unmatched = [j for j in range(len(new_entries)) if j not in matched_new]
+    for i, j in zip(old_unmatched, new_unmatched):
+        old_index, old_branch = old_entries[i]
+        new_index, new_branch = new_entries[j]
+        _diff_inner(
+            _maybe_resolve(old_branch, root_old) if isinstance(old_branch, dict) else old_branch,
+            _maybe_resolve(new_branch, root_new) if isinstance(new_branch, dict) else new_branch,
+            f"{base}[{old_index}]", root_old, root_new, changes, seen,
+        )
+
+    for i in old_unmatched[len(new_unmatched):]:
+        old_index, _ = old_entries[i]
+        changes.append(FieldChange(
+            path=f"{base}[{old_index}]", kind="removed", severity="non-breaking",
+            message=f"`allOf` branch {old_index} removed from `{path or 'root'}` — wider input now accepted.",
+        ))
+    for j in new_unmatched[len(old_unmatched):]:
+        new_index, _ = new_entries[j]
+        changes.append(FieldChange(
+            path=f"{base}[{new_index}]", kind="added", severity="breaking",
+            message=f"New `allOf` branch {new_index} added to `{path or 'root'}` — existing payloads may no longer validate.",
+        ))
 
 
 def _diff_unions(
@@ -620,23 +819,37 @@ def diff_schemas(old_schema: dict | bool, new_schema: dict | bool) -> DiffResult
         _diff_boolean_schemas(old_resolved, new_resolved, "root", changes)
         return result
 
-    # Compare type at top level
-    _record_type_change(old_resolved, new_resolved, "(root)", changes)
-
-    # Diff object properties
-    _diff_object_props(old_resolved, new_resolved, "", old_schema, new_schema, changes, seen)
-    _diff_additional_properties(
-        old_resolved, new_resolved, "", old_schema, new_schema, changes, seen
+    # Compare type at top level. allOf wrappers carry the type in branches.
+    _record_type_change(
+        old_resolved, new_resolved, "(root)", changes,
+        root_old=old_schema, root_new=new_schema,
     )
 
-    # Diff constraints at root level
-    _diff_constraints(old_resolved, new_resolved, "", changes)
+    # Diff object properties
+    old_props_in_allof = _all_of_wrapper_without(old_resolved, "properties", old_schema)
+    new_props_in_allof = _all_of_wrapper_without(new_resolved, "properties", new_schema)
+    if not (old_props_in_allof or new_props_in_allof):
+        _diff_object_props(old_resolved, new_resolved, "", old_schema, new_schema, changes, seen)
+    if not (
+        _all_of_wrapper_without(old_resolved, "additionalProperties", old_schema)
+        or _all_of_wrapper_without(new_resolved, "additionalProperties", new_schema)
+    ):
+        _diff_additional_properties(
+            old_resolved, new_resolved, "", old_schema, new_schema, changes, seen
+        )
+    _diff_all_of(old_resolved, new_resolved, "", old_schema, new_schema, changes, seen)
 
-    # Diff unions at root level (anyOf / oneOf)
-    _diff_unions(old_resolved, new_resolved, "", old_schema, new_schema, changes)
+    # Removed allOf composition is reported separately; its branches may
+    # contain constraints the replacement no longer lists.
+    allof_removed = _all_of_removed(old_resolved, new_resolved, old_schema, new_schema)
+    if not allof_removed:
+        _diff_constraints(old_resolved, new_resolved, "", changes)
+        _diff_unions(old_resolved, new_resolved, "", old_schema, new_schema, changes)
 
     # Diff array items at root level
-    if old_resolved.get("items") is not None or new_resolved.get("items") is not None:
+    if (
+        old_resolved.get("items") is not None or new_resolved.get("items") is not None
+    ) and not allof_removed:
         _diff_array_items(old_resolved, new_resolved, "", old_schema, new_schema, changes, seen)
 
     return result

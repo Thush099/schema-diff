@@ -255,6 +255,137 @@ class TestAdditionalProperties:
         assert any(c.path == "meta.additionalProperties" for c in r.breaking)
 
 
+class TestAllOf:
+    def test_direct_allof_type_change_is_breaking(self):
+        old = {"type": "object", "properties": {"value": {"allOf": [{"type": "string"}]}}}
+        new = {"type": "object", "properties": {"value": {"allOf": [{"type": "integer"}]}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "value.allOf[0]" and c.severity == "breaking" for c in r.changes)
+
+    def test_allof_ref_target_change_is_breaking(self):
+        def wrap(inner_type):
+            return {
+                "$defs": {"Value": {"type": inner_type}},
+                "type": "object",
+                "properties": {"value": {"allOf": [{"$ref": "#/$defs/Value"}]}},
+            }
+        r = diff_schemas(wrap("string"), wrap("integer"))
+        assert any(c.path == "value.allOf[0]" and c.kind == "type_changed" for c in r.breaking)
+
+    def test_added_allof_branch_is_breaking(self):
+        old = {"type": "object", "properties": {"value": {"type": "string"}}}
+        new = {
+            "type": "object",
+            "properties": {
+                "value": {"allOf": [{"type": "string"}, {"minLength": 3}]},
+            },
+        }
+        r = diff_schemas(old, new)
+        assert any(
+            c.path.startswith("value.allOf[1]") and c.severity == "breaking"
+            for c in r.changes
+        )
+
+    def test_removed_allof_branch_is_non_breaking(self):
+        old = {
+            "type": "object",
+            "properties": {"value": {"allOf": [{"type": "string"}, {"minLength": 3}]}},
+        }
+        new = {"type": "object", "properties": {"value": {"allOf": [{"type": "string"}]}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "value.allOf[1]" and c.severity == "non-breaking" for c in r.changes)
+
+    def test_allof_branch_reorder_is_not_a_change(self):
+        branches = [{"type": "string"}, {"minLength": 3}]
+        old = {"type": "object", "properties": {"value": {"allOf": branches}}}
+        new = {"type": "object", "properties": {"value": {"allOf": list(reversed(branches))}}}
+        assert len(diff_schemas(old, new).changes) == 0
+
+    def test_plain_object_to_allof_wrapper_is_not_breaking(self):
+        obj = {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]}
+        old = {"type": "object", **{k: v for k, v in obj.items() if k != "type"}}
+        new = {"allOf": [obj]}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+
+    def test_allof_removed_with_plain_type_change_is_breaking(self):
+        old = {
+            "type": "object",
+            "properties": {"value": {"allOf": [{"type": "string"}]}},
+        }
+        new = {"type": "object", "properties": {"value": {"type": "integer"}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "value" and c.severity == "breaking" for c in r.changes)
+
+    def test_allof_composition_removed_is_warning(self):
+        old = {
+            "type": "object",
+            "properties": {"value": {"allOf": [{"type": "string"}]}},
+        }
+        new = {"type": "object", "properties": {"value": {"type": "string"}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "value.allOf" and c.severity == "warning" for c in r.changes)
+
+    def test_equivalent_scalar_allof_to_plain_is_not_breaking(self):
+        old = {
+            "type": "object",
+            "properties": {
+                "value": {"allOf": [{"type": "string"}, {"minLength": 3}]},
+            },
+        }
+        new = {
+            "type": "object",
+            "properties": {"value": {"type": "string", "minLength": 3}},
+        }
+        assert not diff_schemas(old, new).has_breaking
+
+    def test_equivalent_scalar_plain_to_allof_is_not_breaking(self):
+        old = {
+            "type": "object",
+            "properties": {"value": {"type": "string", "minLength": 3}},
+        }
+        new = {
+            "type": "object",
+            "properties": {
+                "value": {"allOf": [{"type": "string"}, {"minLength": 3}]},
+            },
+        }
+        assert not diff_schemas(old, new).has_breaking
+
+    def test_allof_wrapper_to_plain_object_is_not_breaking(self):
+        obj = {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]}
+        old = {"allOf": [obj]}
+        new = {"type": "object", **{k: v for k, v in obj.items() if k != "type"}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+
+    def test_annotation_only_allof_branch_is_ignored(self):
+        old = {
+            "type": "object",
+            "properties": {"value": {"allOf": [{"type": "string"}]}},
+        }
+        new = {
+            "type": "object",
+            "properties": {
+                "value": {"allOf": [{"type": "string"}, {"title": "Value"}]},
+            },
+        }
+        assert len(diff_schemas(old, new).changes) == 0
+
+    def test_unconstrained_allof_branch_is_ignored(self):
+        old = {
+            "type": "object",
+            "properties": {"value": {"allOf": [{"type": "string"}]}},
+        }
+        new = {
+            "type": "object",
+            "properties": {"value": {"allOf": [{"type": "string"}, {}]}},
+        }
+        assert len(diff_schemas(old, new).changes) == 0
+
+
 class TestBooleanSchemas:
     """`true` and `false` are valid schemas at every position."""
 

@@ -24,6 +24,9 @@ When you evolve a model or API schema, you need to know: *will this break existi
 | Constraint widened | e.g. `maxLength` 50 → 100 | Warning |
 | Nested object fields | Recursively compared; local `$ref`s (including chains) resolved | — |
 | Array element changed | Type/required/constraint inside `items`, incl. `$ref` items | **Breaking** |
+| AllOf branch added | Additional `allOf` constraint, including `$ref` targets | **Breaking** |
+| AllOf branch removed | Fewer `allOf` constraints within the same composition | Non-breaking |
+| AllOf composition removed | `allOf` replaced by a plain schema; replacement may not preserve constraints | Warning |
 | Union alternative removed | A branch deleted from `anyOf`/`oneOf` | **Breaking** |
 | Union alternative added | A new `anyOf`/`oneOf` branch | Non-breaking |
 
@@ -110,7 +113,7 @@ for change in result.breaking:
 
 - **Pydantic** — export `model_json_schema()` and diff versions ($ref'd models are resolved and compared)
 - **FastAPI** — diff OpenAPI schemas between releases
-- **JSON Schema** — any JSON Schema draft
+- **JSON Schema** — any JSON Schema draft, including `allOf` composition
 - **OpenAPI** — extract component schemas and diff
 
 ## Development
