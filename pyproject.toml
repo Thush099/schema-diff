@@ -1,6 +1,6 @@
 [project]
 name = "schema-diff"
-version = "0.1.1"
+version = "0.1.2"
 description = "Compare JSON Schemas and report breaking vs non-breaking changes — for API versioning, Pydantic model evolution, and backward compatibility."
 readme = "README.md"
 requires-python = ">=3.10"

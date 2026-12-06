@@ -503,6 +503,37 @@ def _diff_constraints(
                 ),
             ))
 
+    # Const changes. Pydantic v2 emits `const` for Literal fields; a changed
+    # literal rejects payloads that were previously valid.
+    const_path = f"{prefix}.const" if prefix else "const"
+    has_old_const = "const" in old_schema
+    has_new_const = "const" in new_schema
+    old_const = old_schema.get("const")
+    new_const = new_schema.get("const")
+    old_const_label = json.dumps(old_const, sort_keys=True, default=str)
+    new_const_label = json.dumps(new_const, sort_keys=True, default=str)
+    if not has_old_const and has_new_const:
+        changes.append(FieldChange(
+            path=const_path, kind="changed", severity="breaking",
+            new=new_const_label,
+            message=f"Const constraint added to `{prefix or 'root'}` — only `{new_const_label}` is now accepted.",
+        ))
+    elif has_old_const and not has_new_const:
+        changes.append(FieldChange(
+            path=const_path, kind="changed", severity="non-breaking",
+            old=old_const_label,
+            message=f"Const constraint removed from `{prefix or 'root'}` — the value is no longer fixed.",
+        ))
+    elif has_old_const and has_new_const and old_const != new_const:
+        changes.append(FieldChange(
+            path=const_path, kind="changed", severity="breaking",
+            old=old_const_label, new=new_const_label,
+            message=(
+                f"Const value of `{prefix or 'root'}` changed from `{old_const_label}` "
+                f"to `{new_const_label}` — breaks payloads using the old value."
+            ),
+        ))
+
     # Enum changes
     enum_path = f"{prefix}.enum" if prefix else "enum"
     old_enum = old_schema.get("enum")

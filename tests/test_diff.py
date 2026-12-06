@@ -152,6 +152,47 @@ class TestEnumEdgeCases:
         assert any(c.path == "v.enum" and c.severity == "breaking" for c in r.changes)
 
 
+class TestConstChanges:
+    def test_pydantic_literal_value_change_is_breaking(self):
+        old = {
+            "type": "object",
+            "properties": {
+                "status": {"const": "active", "title": "Status", "type": "string"},
+            },
+            "required": ["status"],
+        }
+        new = {
+            "type": "object",
+            "properties": {
+                "status": {"const": "inactive", "title": "Status", "type": "string"},
+            },
+            "required": ["status"],
+        }
+        r = diff_schemas(old, new)
+        assert r.has_breaking
+        assert any(c.path == "status.const" and c.kind == "changed" for c in r.breaking)
+
+    def test_const_added_is_breaking(self):
+        old = {"type": "object", "properties": {"status": {"type": "string"}}}
+        new = {"type": "object", "properties": {"status": {"type": "string", "const": "active"}}}
+        r = diff_schemas(old, new)
+        assert any(c.path == "status.const" and c.severity == "breaking" for c in r.changes)
+
+    def test_const_removed_is_non_breaking(self):
+        old = {"type": "object", "properties": {"status": {"type": "string", "const": "active"}}}
+        new = {"type": "object", "properties": {"status": {"type": "string"}}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "status.const" and c.severity == "non-breaking" for c in r.changes)
+
+    def test_root_const_uses_clean_path(self):
+        old = {"type": "string", "const": "a"}
+        new = {"type": "string", "const": "b"}
+        r = diff_schemas(old, new)
+        assert any(c.path == "const" and c.severity == "breaking" for c in r.changes)
+        assert not any(c.path == ".const" for c in r.changes)
+
+
 class TestBooleanSchemas:
     """`true` and `false` are valid schemas at every position."""
 
