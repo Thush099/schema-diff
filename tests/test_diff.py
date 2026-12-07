@@ -254,6 +254,19 @@ class TestAdditionalProperties:
         r = diff_schemas(old, new)
         assert any(c.path == "meta.additionalProperties" for c in r.breaking)
 
+    def test_adding_unconstrained_extra_field_schema_is_not_a_change(self):
+        for extra_schema in ({}, True, {"title": "anything"}):
+            old = {"type": "object"}
+            new = {"type": "object", "additionalProperties": extra_schema}
+            assert diff_schemas(old, new).changes == []
+
+    def test_replacing_extra_field_schema_with_unconstrained_is_non_breaking(self):
+        old = {"type": "object", "additionalProperties": {"type": "string"}}
+        new = {"type": "object", "additionalProperties": {}}
+        r = diff_schemas(old, new)
+        assert not r.has_breaking
+        assert any(c.path == "additionalProperties" for c in r.non_breaking)
+
 
 class TestAllOf:
     def test_direct_allof_type_change_is_breaking(self):
@@ -633,6 +646,24 @@ class TestArrayItems:
     def test_identical_arrays_have_no_changes(self):
         schema = {"type": "object", "properties": {"xs": {"type": "array", "items": {"type": "string"}}}}
         assert len(diff_schemas(schema, schema).changes) == 0
+
+    def test_adding_unconstrained_item_schema_is_not_a_change(self):
+        for item_schema in ({}, True, {"description": "anything"}):
+            old = {"type": "object", "properties": {"xs": {"type": "array"}}}
+            new = {
+                "type": "object",
+                "properties": {"xs": {"type": "array", "items": item_schema}},
+            }
+            assert diff_schemas(old, new).changes == []
+
+    def test_unconstrained_old_item_schema_does_not_hide_new_restriction(self):
+        old = {"type": "object", "properties": {"xs": {"type": "array", "items": {}}}}
+        new = {
+            "type": "object",
+            "properties": {"xs": {"type": "array", "items": {"type": "string"}}},
+        }
+        r = diff_schemas(old, new)
+        assert any(c.path == "xs[]" and c.severity == "breaking" for c in r.changes)
 
 
 class TestUnions:

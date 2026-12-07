@@ -375,6 +375,12 @@ def _diff_array_items(
     changes hide, since `items` is never a property of the parent object."""
     old_items = old_schema.get("items")
     new_items = new_schema.get("items")
+    # `{}`, `true`, and annotation-only schemas constrain nothing. Normalize
+    # them to "absent" so adding one is not reported as a breaking restriction.
+    if old_items is not None and _is_unconstrained_schema(old_items, root_old):
+        old_items = None
+    if new_items is not None and _is_unconstrained_schema(new_items, root_new):
+        new_items = None
     if old_items is None and new_items is None:
         return
 
@@ -434,6 +440,13 @@ def _diff_additional_properties(
     # Absent `additionalProperties` defaults to true (any extra value).
     old_value = old_schema.get("additionalProperties", True)
     new_value = new_schema.get("additionalProperties", True)
+    # `{}` and annotation-only schemas accept every value just like `true`.
+    # Normalize them before comparing so an explicit no-op is not flagged as
+    # a restriction.
+    if _is_unconstrained_schema(old_value, root_old):
+        old_value = True
+    if _is_unconstrained_schema(new_value, root_new):
+        new_value = True
     # Equal booleans mean no change. Two equal dicts may still contain a
     # `$ref` whose target changed, so let `_diff_inner` resolve those.
     if (
