@@ -22,7 +22,7 @@ When you evolve a model or API schema, you need to know: *will this break existi
 | Required removed | Field no longer required | Non-breaking |
 | Enum value added | New enum member | Non-breaking |
 | Constraint widened | e.g. `maxLength` 50 → 100 | Warning |
-| Nested object fields | Recursively compared; local `$ref`s (including chains) resolved | — |
+| Nested object fields | Recursively compared; local `$ref`s (including chains) resolved; modern-draft sibling constraints are preserved while Draft 4/6/7 siblings are ignored | — |
 | Array element changed | Type/required/constraint inside `items`, incl. `$ref` items | **Breaking** |
 | AllOf branch added | Additional `allOf` constraint, including `$ref` targets | **Breaking** |
 | AllOf branch removed | Fewer `allOf` constraints within the same composition | Non-breaking |

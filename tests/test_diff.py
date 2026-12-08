@@ -570,6 +570,61 @@ class TestRefResolution:
         r = diff_schemas(old, new)
         assert any(c.path == "user.age" and c.severity == "breaking" for c in r.changes)
 
+    def test_ref_sibling_constraint_added_is_breaking(self):
+        old = {
+            "$defs": {"Count": {"type": "integer"}},
+            "type": "object",
+            "properties": {"count": {"$ref": "#/$defs/Count"}},
+        }
+        new = {
+            "$defs": {"Count": {"type": "integer"}},
+            "type": "object",
+            "properties": {"count": {"$ref": "#/$defs/Count", "minimum": 5}},
+        }
+        r = diff_schemas(old, new)
+        assert any(c.path.endswith("minimum") and c.severity == "breaking" for c in r.changes)
+
+    def test_ref_sibling_constraint_tightened_is_breaking(self):
+        def wrap(minimum):
+            return {
+                "$defs": {"Count": {"type": "integer"}},
+                "type": "object",
+                "properties": {
+                    "count": {"$ref": "#/$defs/Count", "minimum": minimum},
+                },
+            }
+        r = diff_schemas(wrap(0), wrap(5))
+        assert any(c.path.endswith("minimum") and c.severity == "breaking" for c in r.changes)
+
+    def test_ref_sibling_constraint_in_chained_alias_is_breaking(self):
+        def wrap(minimum):
+            return {
+                "$defs": {
+                    "CountAlias": {
+                        "$ref": "#/$defs/Count",
+                        "minimum": minimum,
+                    },
+                    "Count": {"type": "integer"},
+                },
+                "type": "object",
+                "properties": {"count": {"$ref": "#/$defs/CountAlias"}},
+            }
+        r = diff_schemas(wrap(0), wrap(5))
+        assert any(c.path.endswith("minimum") and c.severity == "breaking" for c in r.changes)
+
+    def test_draft_07_ignores_ref_sibling_constraints(self):
+        def wrap(minimum=None):
+            schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "definitions": {"Count": {"type": "integer"}},
+                "type": "object",
+                "properties": {"count": {"$ref": "#/definitions/Count"}},
+            }
+            if minimum is not None:
+                schema["properties"]["count"]["minimum"] = minimum
+            return schema
+        assert diff_schemas(wrap(), wrap(5)).changes == []
+
     def test_escaped_json_pointer_ref_detected(self):
         old = {
             "$defs": {"a/b": {"type": "object", "properties": {"age": {"type": "integer"}}}},

@@ -71,23 +71,32 @@ def _pointer_get(root, ref: str):
 
 
 def _resolve_ref(schema, root: dict):
-    """Resolve a chain of local `$ref`s, stopping at external or cyclic refs."""
+    """Resolve local `$ref` chains and retain each target's sibling constraints."""
+    dialect = root.get("$schema", "") if isinstance(root, dict) else ""
+    supports_ref_siblings = not any(
+        f"draft-{draft}" in dialect for draft in ("04", "06", "07")
+    )
     current = schema
     seen: set[str] = set()
+    siblings = []
     while isinstance(current, dict) and "$ref" in current:
         ref = current.get("$ref")
         if not isinstance(ref, str) or ref in seen:
-            break
+            return current
         target = _pointer_get(root, ref)
         if not isinstance(target, (dict, bool)):
-            break
+            return current
         seen.add(ref)
+        if supports_ref_siblings:
+            sibling = {key: value for key, value in current.items() if key != "$ref"}
+            if sibling:
+                siblings.append(sibling)
         current = target
-    return current
+    return {"allOf": [current, *siblings]} if siblings else current
 
 
 def _maybe_resolve(schema, root: dict):
-    """Resolve a property's $ref so referenced definitions are actually diffed."""
+    """Resolve a property's `$ref` so referenced definitions are actually diffed."""
     if isinstance(schema, dict) and "$ref" in schema:
         return _resolve_ref(schema, root)
     return schema
