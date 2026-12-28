@@ -1,9 +1,12 @@
 """CLI for schema-diff."""
+
 from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
+
 from .diff import diff_schemas
 
 
@@ -19,11 +22,14 @@ def format_text(result) -> str:
 
 
 def _load_schema(path: str):
-    with open(path, "r", encoding="utf-8-sig") as f:
+    with open(path, encoding="utf-8-sig") as f:
         schema = json.load(f)
     if not isinstance(schema, (dict, bool)):
         raise ValueError(f"{path}: top-level JSON value must be an object or boolean")
     return schema
+
+
+logger = logging.getLogger("schema_diff")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,7 +40,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("old", help="Path to the old/base JSON Schema file")
     parser.add_argument("new", help="Path to the new JSON Schema file")
     parser.add_argument("--json", action="store_true", dest="json_out", help="Output as JSON")
-    parser.add_argument("--fail-on-breaking", action="store_true", help="Exit 1 if breaking changes found")
+    parser.add_argument(
+        "--fail-on-breaking", action="store_true", help="Exit 1 if breaking changes found"
+    )
     args = parser.parse_args(argv)
 
     try:

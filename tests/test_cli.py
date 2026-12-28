@@ -1,8 +1,8 @@
 """Tests for the schema-diff CLI."""
+
 import json
 
 from schema_diff.cli import main
-
 
 OLD = '{"type": "object", "properties": {"age": {"type": "integer"}}}'
 NEW = '{"type": "object", "properties": {"age": {"type": "string"}}}'

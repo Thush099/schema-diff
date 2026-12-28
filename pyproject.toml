@@ -1,6 +1,6 @@
 [project]
 name = "schema-diff"
-version = "0.1.6"
+version = "0.2.0"
 description = "Compare JSON Schemas and report breaking vs non-breaking changes — for API versioning, Pydantic model evolution, and backward compatibility."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,4 +26,25 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0"]
+dev = ["pytest>=8.0.0", "pytest-cov>=5.0", "ruff>=0.8.0", "mypy>=1.13.0", "bandit>=1.7.10"]
+
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+check_untyped_defs = true
+
+[tool.coverage.run]
+source = ["schema_diff"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true

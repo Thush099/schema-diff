@@ -1,0 +1,439 @@
+"""Core diff logic: compare two JSON Schema objects and classify changes."""
+
+from __future__ import annotations
+
+import json
+
+from schema_diff.types import (
+    FieldChange,
+    _maybe_resolve,
+    _type_name,
+)
+
+
+def _diff_all_of(
+    old_schema: dict,
+    new_schema: dict,
+    path: str,
+    root_old: dict,
+    root_new: dict,
+    changes: list[FieldChange],
+    seen: set,
+) -> None:
+    """Compare `allOf` conjunctions, matching unchanged branches first.
+
+    `allOf` adds constraints, so adding a branch is breaking and removing one
+    is non-breaking. Matching exact branches first keeps a harmless reorder
+    from looking like every branch changed.
+    """
+    from schema_diff.diff import _all_of_entries, _branch_sig, _diff_inner
+
+    old_entries = _all_of_entries(old_schema, root_old)
+    new_entries = _all_of_entries(new_schema, root_new)
+    if not old_entries and not new_entries:
+        return
+
+    base = f"{path}.allOf" if path else "allOf"
+    # A plain schema rewritten as allOf can be semantically unchanged. Compare
+    # each new branch against the old whole schema instead of assuming every
+    # branch is new; this avoids false "breaking" reports for refactors and
+    # still catches branches that add required fields or tighten constraints.
+    if not old_entries:
+        for new_index, new_branch in new_entries:
+            _diff_inner(
+                old_schema,
+                _maybe_resolve(new_branch, root_new)
+                if isinstance(new_branch, dict)
+                else new_branch,
+                f"{base}[{new_index}]",
+                root_old,
+                root_new,
+                changes,
+                seen,
+            )
+        return
+    if not new_entries:
+        # Removing a conjunction widens the schema. Do not compare individual
+        # fragments with the replacement: a fragment may be narrower than the
+        # old conjunction as a whole (for example `minLength` without a type).
+        changes.append(
+            FieldChange(
+                path=base,
+                kind="changed",
+                severity="warning",
+                message=f"`allOf` composition removed from `{path or 'root'}` — review the replacement schema for equivalent constraints.",
+            )
+        )
+        return
+
+    old_sigs = [_branch_sig(branch, root_old) for _, branch in old_entries]
+    new_sigs = [_branch_sig(branch, root_new) for _, branch in new_entries]
+    matched_old: set[int] = set()
+    matched_new: set[int] = set()
+    for i, sig in enumerate(old_sigs):
+        for j, new_sig in enumerate(new_sigs):
+            if j not in matched_new and sig == new_sig:
+                matched_old.add(i)
+                matched_new.add(j)
+                break
+
+    old_unmatched = [i for i in range(len(old_entries)) if i not in matched_old]
+    new_unmatched = [j for j in range(len(new_entries)) if j not in matched_new]
+    for i, j in zip(old_unmatched, new_unmatched, strict=False):
+        old_index, old_branch = old_entries[i]
+        new_index, new_branch = new_entries[j]
+        _diff_inner(
+            _maybe_resolve(old_branch, root_old) if isinstance(old_branch, dict) else old_branch,
+            _maybe_resolve(new_branch, root_new) if isinstance(new_branch, dict) else new_branch,
+            f"{base}[{old_index}]",
+            root_old,
+            root_new,
+            changes,
+            seen,
+        )
+
+    for i in old_unmatched[len(new_unmatched) :]:
+        old_index, _ = old_entries[i]
+        changes.append(
+            FieldChange(
+                path=f"{base}[{old_index}]",
+                kind="removed",
+                severity="non-breaking",
+                message=f"`allOf` branch {old_index} removed from `{path or 'root'}` — wider input now accepted.",
+            )
+        )
+    for j in new_unmatched[len(old_unmatched) :]:
+        new_index, _ = new_entries[j]
+        changes.append(
+            FieldChange(
+                path=f"{base}[{new_index}]",
+                kind="added",
+                severity="breaking",
+                message=f"New `allOf` branch {new_index} added to `{path or 'root'}` — existing payloads may no longer validate.",
+            )
+        )
+
+
+def _diff_unions(
+    old_schema: dict,
+    new_schema: dict,
+    path: str,
+    root_old: dict,
+    root_new: dict,
+    changes: list[FieldChange],
+) -> None:
+    """Compare anyOf/oneOf alternatives; a removed branch rejects payloads that
+    used to validate, which is breaking just like a narrowed enum."""
+    from schema_diff.diff import _branch_sig, _union_branch_widened
+
+    for key in ("anyOf", "oneOf"):
+        old_branches = old_schema.get(key)
+        new_branches = new_schema.get(key)
+        if old_branches is None and new_branches is None:
+            continue
+        sub_path = f"{path}.{key}" if path else key
+        if old_branches is None:
+            changes.append(
+                FieldChange(
+                    path=sub_path,
+                    kind="changed",
+                    severity="breaking",
+                    message=f"`{key}` restriction added to `{path or 'root'}` — payloads not matching any branch are now rejected.",
+                )
+            )
+            continue
+        if new_branches is None:
+            changes.append(
+                FieldChange(
+                    path=sub_path,
+                    kind="changed",
+                    severity="non-breaking",
+                    message=f"`{key}` restriction removed from `{path or 'root'}` — broader input accepted.",
+                )
+            )
+            continue
+        old_by_sig = {_branch_sig(b, root_old): b for b in old_branches}
+        new_by_sig = {_branch_sig(b, root_new): b for b in new_branches}
+        old_sigs = set(old_by_sig)
+        new_sigs = set(new_by_sig)
+        if old_sigs == new_sigs:
+            continue
+        unmatched_new = set(new_sigs - old_sigs)
+        for sig in sorted(old_sigs - new_sigs):
+            widened_sig = None
+            if key == "anyOf":
+                for candidate in sorted(unmatched_new):
+                    if _union_branch_widened(
+                        old_by_sig[sig], new_by_sig[candidate], root_old, root_new
+                    ):
+                        widened_sig = candidate
+                        break
+            if widened_sig is not None:
+                unmatched_new.discard(widened_sig)
+                changes.append(
+                    FieldChange(
+                        path=sub_path,
+                        kind="changed",
+                        severity="non-breaking",
+                        old=sig,
+                        new=widened_sig,
+                        message=f"`{key}` alternative widened in `{path or 'root'}` — values from the old branch still validate.",
+                    )
+                )
+            else:
+                changes.append(
+                    FieldChange(
+                        path=sub_path,
+                        kind="removed",
+                        severity="breaking",
+                        old=sig,
+                        message=f"`{key}` alternative removed from `{path or 'root'}` — payloads using it now fail validation.",
+                    )
+                )
+        for sig in sorted(unmatched_new):
+            changes.append(
+                FieldChange(
+                    path=sub_path,
+                    kind="added",
+                    severity="non-breaking",
+                    new=sig,
+                    message=f"`{key}` alternative added to `{path or 'root'}`.",
+                )
+            )
+
+
+def _diff_object_props(
+    old_schema: dict,
+    new_schema: dict,
+    prefix: str,
+    root_old: dict,
+    root_new: dict,
+    changes: list[FieldChange],
+    seen: set,
+) -> None:
+    from schema_diff.diff import _diff_inner
+
+    old_props = old_schema.get("properties", {})
+    new_props = new_schema.get("properties", {})
+    old_required = set(old_schema.get("required", []))
+    new_required = set(new_schema.get("required", []))
+
+    all_keys = set(old_props.keys()) | set(new_props.keys())
+
+    for key in sorted(all_keys):
+        path = f"{prefix}.{key}" if prefix else key
+        in_old = key in old_props
+        in_new = key in new_props
+
+        if in_old and not in_new:
+            changes.append(
+                FieldChange(
+                    path=path,
+                    kind="removed",
+                    severity="breaking",
+                    old=_type_name(old_props[key]),
+                    message=f"Field `{path}` was removed.",
+                )
+            )
+        elif not in_old and in_new:
+            is_required = key in new_required
+            changes.append(
+                FieldChange(
+                    path=path,
+                    kind="required_added" if is_required else "added",
+                    severity="breaking" if is_required else "non-breaking",
+                    new=_type_name(new_props[key]),
+                    message=(
+                        f"Field `{path}` added as required — breaks existing payloads."
+                        if is_required
+                        else f"Optional field `{path}` added — safe."
+                    ),
+                )
+            )
+        else:
+            # Both exist — resolve $refs (Pydantic/OpenAPI style) so referenced
+            # definitions are compared instead of silently skipped.
+            _diff_inner(
+                _maybe_resolve(old_props[key], root_old),
+                _maybe_resolve(new_props[key], root_new),
+                path,
+                root_old,
+                root_new,
+                changes,
+                seen,
+            )
+
+    # Required set changes
+    for key in sorted(new_required - old_required):
+        if key not in all_keys or (key in old_props and key in new_props):
+            path = f"{prefix}.{key}" if prefix else key
+            changes.append(
+                FieldChange(
+                    path=path,
+                    kind="required_added",
+                    severity="breaking",
+                    message=f"Field `{path}` is now required — breaks existing payloads missing it.",
+                )
+            )
+    for key in sorted(old_required - new_required):
+        path = f"{prefix}.{key}" if prefix else key
+        changes.append(
+            FieldChange(
+                path=path,
+                kind="required_removed",
+                severity="non-breaking",
+                message=f"Field `{path}` is no longer required — safe.",
+            )
+        )
+
+
+def _diff_constraints(
+    old_schema: dict,
+    new_schema: dict,
+    prefix: str,
+    changes: list[FieldChange],
+) -> None:
+    """Compare validation constraints like maxLength, minimum, enum."""
+    constraint_keys = [
+        "minLength",
+        "maxLength",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "minItems",
+        "maxItems",
+    ]
+    narrowing = {
+        "minLength": lambda o, n: n > o if o is not None and n is not None else n is not None,
+        "maxLength": lambda o, n: n < o if o is not None and n is not None else n is not None,
+        "minItems": lambda o, n: n > o if o is not None and n is not None else n is not None,
+        "maxItems": lambda o, n: n < o if o is not None and n is not None else n is not None,
+        "minimum": lambda o, n: n > o if o is not None and n is not None else n is not None,
+        "maximum": lambda o, n: n < o if o is not None and n is not None else n is not None,
+        "exclusiveMinimum": lambda o, n: (
+            n > o if o is not None and n is not None else n is not None
+        ),
+        "exclusiveMaximum": lambda o, n: (
+            n < o if o is not None and n is not None else n is not None
+        ),
+    }
+    for key in constraint_keys:
+        old_val = old_schema.get(key)
+        new_val = new_schema.get(key)
+        if old_val != new_val:
+            path = f"{prefix}.{key}" if prefix else key
+            # Narrowing constraints (more restrictive) = breaking; widening = safe
+            is_breaking = narrowing[key](old_val, new_val)
+            changes.append(
+                FieldChange(
+                    path=path,
+                    kind="changed",
+                    severity="breaking" if is_breaking else "warning",
+                    old=str(old_val),
+                    new=str(new_val),
+                    message=(
+                        f"Constraint `{key}` on `{prefix}` changed from `{old_val}` to `{new_val}` — "
+                        + (
+                            "more restrictive (breaking)."
+                            if is_breaking
+                            else "less restrictive or unspecified."
+                        )
+                    ),
+                )
+            )
+
+    # Const changes. Pydantic v2 emits `const` for Literal fields; a changed
+    # literal rejects payloads that were previously valid.
+    const_path = f"{prefix}.const" if prefix else "const"
+    has_old_const = "const" in old_schema
+    has_new_const = "const" in new_schema
+    old_const = old_schema.get("const")
+    new_const = new_schema.get("const")
+    old_const_label = json.dumps(old_const, sort_keys=True, default=str)
+    new_const_label = json.dumps(new_const, sort_keys=True, default=str)
+    if not has_old_const and has_new_const:
+        changes.append(
+            FieldChange(
+                path=const_path,
+                kind="changed",
+                severity="breaking",
+                new=new_const_label,
+                message=f"Const constraint added to `{prefix or 'root'}` — only `{new_const_label}` is now accepted.",
+            )
+        )
+    elif has_old_const and not has_new_const:
+        changes.append(
+            FieldChange(
+                path=const_path,
+                kind="changed",
+                severity="non-breaking",
+                old=old_const_label,
+                message=f"Const constraint removed from `{prefix or 'root'}` — the value is no longer fixed.",
+            )
+        )
+    elif has_old_const and has_new_const and old_const != new_const:
+        changes.append(
+            FieldChange(
+                path=const_path,
+                kind="changed",
+                severity="breaking",
+                old=old_const_label,
+                new=new_const_label,
+                message=(
+                    f"Const value of `{prefix or 'root'}` changed from `{old_const_label}` "
+                    f"to `{new_const_label}` — breaks payloads using the old value."
+                ),
+            )
+        )
+
+    # Enum changes
+    enum_path = f"{prefix}.enum" if prefix else "enum"
+    old_enum = old_schema.get("enum")
+    new_enum = new_schema.get("enum")
+    if old_enum is None and new_enum is not None:
+        changes.append(
+            FieldChange(
+                path=enum_path,
+                kind="changed",
+                severity="breaking",
+                new=str(list(new_enum)),
+                message=f"Enum constraint added to `{prefix or 'root'}` — only listed values are now accepted.",
+            )
+        )
+    elif old_enum is not None and new_enum is None:
+        changes.append(
+            FieldChange(
+                path=enum_path,
+                kind="changed",
+                severity="non-breaking",
+                old=str(list(old_enum)),
+                message=f"Enum constraint removed from `{prefix or 'root'}` — any value is now accepted.",
+            )
+        )
+    elif old_enum is not None and new_enum is not None:
+        # Enum members may be objects or arrays, so canonical JSON is the key.
+        old_by_key = {json.dumps(v, sort_keys=True, default=str): v for v in old_enum}
+        new_by_key = {json.dumps(v, sort_keys=True, default=str): v for v in new_enum}
+        removed = sorted(old_by_key.keys() - new_by_key.keys())
+        added = sorted(new_by_key.keys() - old_by_key.keys())
+        if removed:
+            changes.append(
+                FieldChange(
+                    path=enum_path,
+                    kind="changed",
+                    severity="breaking",
+                    old=str(removed),
+                    message=f"Enum values removed from `{prefix or 'root'}`: {removed} — breaks existing payloads using them.",
+                )
+            )
+        if added:
+            changes.append(
+                FieldChange(
+                    path=enum_path,
+                    kind="changed",
+                    severity="non-breaking",
+                    new=str(added),
+                    message=f"Enum values added to `{prefix or 'root'}`: {added} — safe.",
+                )
+            )
